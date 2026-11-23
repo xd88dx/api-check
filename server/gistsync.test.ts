@@ -1,6 +1,7 @@
 // J4/J5：Gist 三方对比算法（推/拉/冲突）与指纹稳定性测试
 // GitHub API 打点全部注入 mock fetch（vi.stubGlobal），不发真实网络请求
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,12 +11,18 @@ import { configHash, syncCore, GIST_FILE } from './gistsync.js';
 const TD: TestDefaults = { intervalMs: 1000, timeoutMs: 60000, repeat: 1 };
 
 let tmpDir: string;
+const TEST_KEY = Buffer.alloc(32, 7).toString('base64');
+let prevKey: string | undefined;
 
 beforeEach(async () => {
+  prevKey = process.env.GIST_ENC_KEY;
+  process.env.GIST_ENC_KEY = TEST_KEY;
   tmpDir = await mkdtemp(join(tmpdir(), 'api-check-gistsync-'));
 });
 
 afterEach(async () => {
+  if (prevKey === undefined) delete process.env.GIST_ENC_KEY;
+  else process.env.GIST_ENC_KEY = prevKey;
   vi.unstubAllGlobals();
   await rm(tmpDir, { recursive: true, force: true });
 });
@@ -45,13 +52,37 @@ function makeChannel(overrides: Partial<Channel> = {}): Channel {
   };
 }
 
-/** Gist 文件内容（与 pushCore 写入的负载同构） */
-function gistBody(channels: unknown, testDefaults: unknown = TD): string {
+/** 旧版明文 Gist 内容（仅用于迁移测试） */
+function plaintextGistBody(channels: unknown, testDefaults: unknown = TD): string {
   return JSON.stringify({
     app: 'api-check',
     version: 1,
     exported_at: 1700000000000,
     config: { channels, testDefaults },
+  });
+}
+
+/** Gist 文件内容（与 pushCore 写入的密文信封同构） */
+function gistBody(channels: unknown, testDefaults: unknown = TD): string {
+  const plain = JSON.stringify({
+    app: 'api-check',
+    version: 2,
+    exported_at: 1700000000000,
+    config: { channels, testDefaults },
+  });
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', Buffer.from(TEST_KEY, 'base64'), iv);
+  const ciphertext = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return JSON.stringify({
+    app: 'api-check',
+    version: 2,
+    exported_at: 1700000000000,
+    enc: {
+      alg: 'A256GCM',
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      ciphertext: ciphertext.toString('base64'),
+    },
   });
 }
 
@@ -95,6 +126,20 @@ function callsWithMethod(f: ReturnType<typeof mockFetch>, method: string): numbe
   return f.mock.calls.filter(
     ([, i]) => ((i as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === method,
   ).length;
+}
+
+function lastPatchBody(f: ReturnType<typeof mockFetch>): string {
+  const call = f.mock.calls.find(
+    ([, i]) => ((i as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === 'PATCH',
+  );
+  return String((call?.[1] as RequestInit | undefined)?.body ?? '');
+}
+
+function patchGistContent(f: ReturnType<typeof mockFetch>): string {
+  const body = lastPatchBody(f);
+  if (!body) return '';
+  const parsed = JSON.parse(body) as { files?: Record<string, { content?: string }> };
+  return parsed.files?.[GIST_FILE]?.content ?? '';
 }
 
 describe('Gist 三方对比（J4）', () => {
@@ -189,5 +234,72 @@ describe('配置指纹稳定性（J5）', () => {
       testDefaults: TD,
     });
     expect(a).toBe(b);
+  });
+});
+
+describe('Gist 加密与明文迁移', () => {
+  it('f) 明文 Gist → 自动加密上传，数据和基线均不变', async () => {
+    const base = [makeChannel({ keys: [mkKey('sk-plain')] })];
+    const baseHash = configHash({ channels: base, testDefaults: TD });
+    const store = await setupStore(base, { token: 'tok', gistId: 'g1', baselineHash: baseHash });
+    const f = mockFetch(plaintextGistBody(base));
+    vi.stubGlobal('fetch', f);
+
+    const out = await syncCore(store, '测试');
+
+    expect(out.action).toBe('pushed');
+    expect(callsWithMethod(f, 'PATCH')).toBe(1);
+    expect(patchGistContent(f)).toContain('"enc"');
+    expect(patchGistContent(f)).not.toContain('sk-plain');
+    expect(store.getConfig().channels[0].keys[0].key).toBe('sk-plain');
+    expect(store.getConfig().gist!.baselineHash).toBe(baseHash);
+  });
+
+  it('g) 明文 Gist 有远端改动 → 拉取后自动加密上传', async () => {
+    const base = [makeChannel()];
+    const baseHash = configHash({ channels: base, testDefaults: TD });
+    const remote = [makeChannel({ name: 'remote-edit', keys: [mkKey('sk-remote2')] })];
+    const store = await setupStore(base, { token: 'tok', gistId: 'g1', baselineHash: baseHash });
+    const f = mockFetch(plaintextGistBody(remote));
+    vi.stubGlobal('fetch', f);
+
+    const out = await syncCore(store, '测试');
+
+    expect(out.action).toBe('pulled');
+    expect(out.detail).toContain('迁移');
+    expect(callsWithMethod(f, 'PATCH')).toBe(1);
+    expect(store.getConfig().channels[0].keys[0].key).toBe('sk-remote2');
+    expect(patchGistContent(f)).not.toContain('sk-remote2');
+    expect(store.getConfig().gist!.baselineHash).toBe(configHash({ channels: remote, testDefaults: TD }));
+  });
+
+  it('h) 缺少 GIST_ENC_KEY → 同步失败且不发请求、不留明文', async () => {
+    delete process.env.GIST_ENC_KEY;
+    const store = await setupStore([makeChannel({ keys: [mkKey('sk-secret')] })], {
+      token: 'tok', gistId: 'g1', baselineHash: '',
+    });
+    const f = mockFetch(gistBody([makeChannel()]));
+    vi.stubGlobal('fetch', f);
+
+    await expect(syncCore(store, '测试')).rejects.toThrow('GIST_ENC_KEY');
+
+    expect(f).not.toHaveBeenCalled();
+    expect(store.getConfig().channels[0].keys[0].key).toBe('sk-secret');
+  });
+
+  it('i) 密钥不一致 → 解密失败，不改本地也不推送', async () => {
+    process.env.GIST_ENC_KEY = Buffer.alloc(32, 9).toString('base64');
+    const local = [makeChannel({ keys: [mkKey('sk-local')] })];
+    const remote = [makeChannel({ keys: [mkKey('sk-remote3')] })];
+    const store = await setupStore(local, {
+      token: 'tok', gistId: 'g1', baselineHash: configHash({ channels: remote, testDefaults: TD }),
+    });
+    const f = mockFetch(gistBody(remote));
+    vi.stubGlobal('fetch', f);
+
+    await expect(syncCore(store, '测试')).rejects.toThrow('Gist 解密失败');
+
+    expect(callsWithMethod(f, 'PATCH')).toBe(0);
+    expect(store.getConfig().channels[0].keys[0].key).toBe('sk-local');
   });
 });

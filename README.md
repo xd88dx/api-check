@@ -23,7 +23,10 @@ Windows 下也可直接双击 `start.bat`（内部执行 build + start）。
 
 开发模式：`pnpm dev`（tsx watch 后端 + Vite dev 代理 API）。测试：`pnpm test`（vitest）、`pnpm typecheck`、`pnpm i18n:audit`（i18n 孤儿键/裸文案审计）。
 
-环境变量：`PORT`（默认 3000）。
+环境变量：
+- `PORT`：监听端口，默认 3000。
+- `PANEL_PASSWORD`：可选，面板 `/api/*` 鉴权密码；不设则不做鉴权。
+- `GIST_ENC_KEY`：启用 Gist 同步必填，base64 编码的 32 字节密钥（`openssl rand -base64 32` 生成）。所有部署节点必须一致；缺失或格式错误时同步直接失败，**不会明文上传**。
 
 ## 数据目录（`data/`）
 
@@ -36,7 +39,7 @@ Windows 下也可直接双击 `start.bat`（内部执行 build + start）。
 | `logs/start.log` | 启动与运行日志（追加写） |
 
 - 配置态与状态态二分：删渠道时两者同步清理；重启进程后全量恢复。
-- **key 明文只存在于 `channels-config.json` 与进程内存**。其余一切出口（API 响应、日志、导出文件、前端展示）均经 `mask()` 处理（形态 `sk-84…GVEQJ`），导出 JSON 连掩码与 key id 都不含（矩阵结果列以密钥备注 label 呈现）。
+- **key 明文只存在于 `channels-config.json` 与进程内存**。Gist 出口为 AES-256-GCM 密文（密钥来自环境变量 `GIST_ENC_KEY`）；兼容读取旧明文 Gist，但同步时会自动重新加密上传。其余出口（API 响应、日志、导出文件、前端展示）均经 `mask()` 处理（形态 `sk-84…GVEQJ`），导出 JSON 连掩码与 key id 都不含（矩阵结果列以密钥备注 label 呈现）。
 - 备份即备份这两个 JSON；迁移 = 拷走整个 `data/` 目录。
 
 ## 常见排查

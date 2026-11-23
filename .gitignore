@@ -10,6 +10,9 @@ server/dist/
 opencode.json
 *.log
 pnpm-debug.log*
+.env
+.env.*
+!.env.example
 .DS_Store
 
 docs/

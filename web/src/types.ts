@@ -111,7 +111,7 @@ export interface GistStatus {
   lastResult: string;
 }
 
-/** 备份文件(GET /api/backup/export;与 Gist 负载同构,channels 内含 key 明文) */
+/** 备份文件(GET /api/backup/export;本地明文备份,channels 内含 key 明文;Gist 侧为密文) */
 export interface BackupPayload {
   app: string;
   version: number;

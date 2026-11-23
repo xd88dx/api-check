@@ -522,7 +522,7 @@ export function createRouter(store: Store, password = ''): Router {
     res.json({ ok: true, stopped: n });
   });
 
-  // ---- M8：Gist 同步（配置态全量，key 明文进私密 Gist；三方对比决策在 gistsync.ts） ----
+  // ---- M8：Gist 同步（配置态全量，上传前加密；三方对比决策在 gistsync.ts） ----
 
   // 配置状态：token 只回掩码，gist_id / 最近同步结果回原文
   r.get('/gist', (_req, res) => {
@@ -584,7 +584,7 @@ export function createRouter(store: Store, password = ''): Router {
   });
 
   // ---- M4：导出（渠道信息 + 勾选模型清单 + 最近矩阵结果摘要；不含任何 key 字段） ----
-  // ---- 备份:导出配置态全量(含 key 明文,与 Gist 负载同构);导入覆盖本地配置 ----
+  // ---- 备份:导出配置态全量(含 key 明文，本地明文备份；Gist 侧为密文);导入覆盖本地配置 ----
   r.get('/backup/export', (_req, res) => {
     const cfg = store.getConfig();
     res.json({

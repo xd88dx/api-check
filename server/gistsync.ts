@@ -3,12 +3,17 @@
 //   Gist≠基线、本地==基线 → 对端推过、本地是旧的 → 拉取（绝不推）
 //   两边都≠基线         → 冲突 → 跳过并告警（等人工处理）
 // 同步对象 = 配置态全量（channels 含 key 明文 + models 勾选 + testDefaults）；
+// key 明文只参与本地指纹，上传前加密成密文信封；拉取时解密后走原逻辑。
 // state（探测/矩阵结果）不同步，指纹只投影配置字段，跑一次测试不会被误判为修改。
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
 
 export const GIST_API = 'https://api.github.com/gists';
 export const GIST_FILE = 'api-check.json';
+const ENC_ENV = 'GIST_ENC_KEY';
+const ENC_ALG = 'aes-256-gcm';
+const ENC_VERSION = 2;
+const LEGACY_VERSION = 1;
 const UA = 'api-check';
 // GFW 对 api.github.com 的连接黑洞会让无超时的 fetch 长时间挂起，卡住自动同步的单飞行标志
 const GITHUB_TIMEOUT_MS = 15000;
@@ -67,6 +72,92 @@ export function configHash(cfg: { channels?: unknown; testDefaults?: unknown }):
   return createHash('sha256').update(JSON.stringify(canon), 'utf8').digest('hex');
 }
 
+// ------------------------------------------------------------------ 加密信封
+
+interface ConfigPayload {
+  channels?: unknown;
+  testDefaults?: unknown;
+}
+
+interface FetchedConfig extends ConfigPayload {
+  encrypted: boolean;
+}
+
+interface EncEnvelope {
+  alg: 'A256GCM';
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+type GistDoc = {
+  version?: number;
+  config?: ConfigPayload;
+  enc?: Partial<EncEnvelope>;
+};
+
+function encKey(): Buffer {
+  const raw = process.env[ENC_ENV]?.trim();
+  if (!raw) throw new Error(`缺少环境变量 ${ENC_ENV}（base64 编码的 32 字节密钥）`);
+  const key = Buffer.from(raw, 'base64');
+  const normalized = (s: string) => s.replace(/\s/g, '').replace(/=+$/, '');
+  if (key.length !== 32 || normalized(key.toString('base64')) !== normalized(raw)) {
+    throw new Error(`${ENC_ENV} 必须是 base64 编码的 32 字节密钥，可用 openssl rand -base64 32 生成`);
+  }
+  return key;
+}
+
+function encryptConfig(cfg: ConfigPayload, exportedAt: number): string {
+  const payload = {
+    app: 'api-check',
+    version: ENC_VERSION,
+    exported_at: exportedAt,
+    config: { channels: cfg.channels ?? [], testDefaults: cfg.testDefaults },
+  };
+  const iv = randomBytes(12);
+  const cipher = createCipheriv(ENC_ALG, encKey(), iv);
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()]);
+  const enc: EncEnvelope = {
+    alg: 'A256GCM',
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    ciphertext: ciphertext.toString('base64'),
+  };
+  return JSON.stringify({ app: 'api-check', version: ENC_VERSION, exported_at: exportedAt, enc });
+}
+
+function decryptContent(content: string): FetchedConfig {
+  let doc: GistDoc;
+  try {
+    doc = JSON.parse(content) as GistDoc;
+  } catch {
+    throw new Error(`Gist 备份内容不是合法 JSON`);
+  }
+  if (doc.enc) {
+    if (doc.version !== ENC_VERSION || doc.enc.alg !== 'A256GCM' ||
+        !doc.enc.iv || !doc.enc.tag || !doc.enc.ciphertext) {
+      throw new Error(`不支持的 Gist 加密格式`);
+    }
+    try {
+      const decipher = createDecipheriv(ENC_ALG, encKey(), Buffer.from(doc.enc.iv, 'base64'));
+      decipher.setAuthTag(Buffer.from(doc.enc.tag, 'base64'));
+      const plain = Buffer.concat([
+        decipher.update(Buffer.from(doc.enc.ciphertext, 'base64')),
+        decipher.final(),
+      ]).toString('utf8');
+      const parsed = JSON.parse(plain) as { config?: ConfigPayload };
+      if (!parsed.config || typeof parsed.config !== 'object') throw new Error('invalid');
+      return { ...parsed.config, encrypted: true };
+    } catch {
+      throw new Error(`Gist 解密失败：请检查 ${ENC_ENV} 是否与上传端一致`);
+    }
+  }
+  if (doc.version === LEGACY_VERSION && doc.config && typeof doc.config === 'object') {
+    return { ...doc.config, encrypted: false };
+  }
+  throw new Error(`Gist 中没有找到可识别的 ${GIST_FILE} 内容`);
+}
+
 // ------------------------------------------------------------------ GitHub API
 
 function gistHeaders(token: string): Record<string, string> {
@@ -104,22 +195,13 @@ export interface SyncOutcome {
   detail?: string;
 }
 
-// 上传：无 gist_id 时自动创建私密 Gist 并把 id 回写到本地配置
+// 上传：无 gist_id 时自动创建 Secret Gist 并把 id 回写到本地配置；内容始终加密
 export async function pushCore(store: Store, reason: string): Promise<SyncOutcome> {
   const g = store.getConfig().gist!;
   if (!g.token) throw new Error('请先填写 GitHub Token（ghp_ xxx）');
   const cfg = store.getConfig();
   const hash = configHash(cfg);
-  const content = JSON.stringify(
-    {
-      app: 'api-check',
-      version: 1,
-      exported_at: Date.now(),
-      config: { channels: cfg.channels, testDefaults: cfg.testDefaults },
-    },
-    null,
-    2,
-  );
+  const content = encryptConfig({ channels: cfg.channels, testDefaults: cfg.testDefaults }, Date.now());
   const body = JSON.stringify({ files: { [GIST_FILE]: { content } } });
   let r: Response;
   try {
@@ -183,6 +265,7 @@ export function normalizeChannel(raw: Record<string, unknown>): Record<string, u
 // 下载：用 Gist 配置态覆盖本地（channels + testDefaults）；state 保留不动。
 // 拉取后本地与 Gist 一致，基线指纹成立，不会引发无谓的反向推送。
 export async function pullCore(store: Store, reason: string): Promise<SyncOutcome> {
+  encKey(); // 明文 Gist 拉取后也要立即迁移，缺密钥时先失败，避免半途改本地
   const g = store.getConfig().gist!;
   if (!g.token) throw new Error('请先填写 GitHub Token（ghp_ xxx）');
   if (!g.gistId) throw new Error('还没有 Gist ID，可先执行「推送」自动创建');
@@ -206,10 +289,14 @@ export async function pullCore(store: Store, reason: string): Promise<SyncOutcom
     syncedAt: Date.now(),
     lastResult: reason,
   });
+  if (!j.encrypted) {
+    await pushCore(store, `${reason}（明文迁移）`);
+    return { action: 'pulled', channels: cfg.channels.length, gistId: g.gistId, detail: '已从明文 Gist 迁移为加密存储' };
+  }
   return { action: 'pulled', channels: cfg.channels.length, gistId: g.gistId };
 }
 
-async function fetchGist(store: Store): Promise<{ channels?: unknown; testDefaults?: unknown }> {
+async function fetchGist(store: Store): Promise<FetchedConfig> {
   const g = store.getConfig().gist!;
   let r: Response;
   try {
@@ -224,24 +311,18 @@ async function fetchGist(store: Store): Promise<{ channels?: unknown; testDefaul
   const j = (await r.json()) as { files?: Record<string, { content?: string }> };
   const content = j?.files?.[GIST_FILE]?.content;
   if (typeof content !== 'string' || !content) throw new Error(`Gist 中没有找到 ${GIST_FILE}`);
-  try {
-    const d = JSON.parse(content) as { config?: unknown };
-    return d.config && typeof d.config === 'object'
-      ? (d.config as { channels?: unknown; testDefaults?: unknown })
-      : {};
-  } catch {
-    throw new Error('Gist 备份内容不是合法 JSON');
-  }
+  return decryptContent(content);
 }
 
 // ------------------------------------------------------------------ 三方对比 / 自动同步
 
 // 手动端点与自动同步共用；冲突不抛错（返回 conflict，结果记入 lastResult）
 export async function syncCore(store: Store, reason: string): Promise<SyncOutcome> {
+  encKey();
   const g = store.getConfig().gist!;
   if (!g.token) throw new Error('请先填写 GitHub Token（ghp_ xxx）');
   if (!g.gistId) throw new Error('还没有 Gist ID，可先执行「推送」自动创建');
-  let remoteCfg: { channels?: unknown; testDefaults?: unknown } = {};
+  let remoteCfg: FetchedConfig = { encrypted: false };
   try {
     remoteCfg = await fetchGist(store);
   } catch (e) {
@@ -259,6 +340,7 @@ export async function syncCore(store: Store, reason: string): Promise<SyncOutcom
   if (!base) {
     // 本机从未与该 Gist 同步过：以 Gist 为准（新机器直接拿最新配置），Gist 空则推本地
     if (remoteHash === localHash) {
+      if (!remoteCfg.encrypted) return pushCore(store, `${reason}（明文迁移）`);
       await setGist(store, { baselineHash: remoteHash, syncedAt: Date.now(), lastResult: reason });
       return { action: 'same', detail: '已建立基线' };
     }
@@ -269,12 +351,14 @@ export async function syncCore(store: Store, reason: string): Promise<SyncOutcom
   const localChanged = localHash !== base;
   const remoteChanged = remoteHash !== base;
   if (!localChanged && !remoteChanged) {
+    if (!remoteCfg.encrypted) return pushCore(store, `${reason}（明文迁移）`);
     await setGist(store, { syncedAt: Date.now(), lastResult: reason });
     return { action: 'same' };
   }
   if (localChanged && !remoteChanged) return pushCore(store, reason);
   if (remoteChanged && !localChanged) return pullCore(store, reason);
-  const detail = '⚠ 冲突：本地与 Gist 都有修改，已跳过自动同步，请手动选择推送或拉取';
+  const detail = '⚠ 冲突：本地与 Gist 都有修改，已跳过自动同步，请手动选择推送或拉取'
+    + (remoteCfg.encrypted ? '' : '（明文 Gist 待手动处理后迁移）');
   await setGist(store, { syncedAt: Date.now(), lastResult: detail });
   return { action: 'conflict', detail };
 }

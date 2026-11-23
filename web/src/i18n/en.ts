@@ -152,7 +152,7 @@ const en: Dict = {
     'No access password is set; anyone who knows the URL can access this panel. Set PANEL_PASSWORD via environment variable.',
 
   'gist.title': '☁️ Gist Sync',
-  'gist.hint': 'Back up channels and keys to a private GitHub Gist and sync across deployments.',
+  'gist.hint': 'Back up encrypted channels and keys to a GitHub Secret Gist and sync across deployments. The key comes from server env GIST_ENC_KEY.',
   'gist.token': 'GitHub Token (ghp_ xxx)',
   'gist.tokenKept': 'Saved',
   'gist.tokenPlaceholder': 'ghp_xxxxxxxx',

@@ -40,7 +40,7 @@ export interface TestDefaults {
   repeat: number; // M7 §14：失败重试次数（总尝试上限）1–10，默认 1
 }
 
-// M8 §15.2：Gist 同步配置；密钥明文随配置态同步（私密 Gist，威胁模型同 web-cron）
+// M8 §15.2：Gist 同步配置；key 明文仅本地参与指纹，上传前用 GIST_ENC_KEY 加密
 export interface GistConfig {
   token: string;
   gistId: string;

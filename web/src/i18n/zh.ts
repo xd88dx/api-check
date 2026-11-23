@@ -147,7 +147,7 @@ const zh = {
   'settings.noPasswordWarn': '当前未设置访问密码，面板可被任意访问。建议通过环境变量 PANEL_PASSWORD 设置访问密码。',
 
   'gist.title': '☁️ Gist 同步',
-  'gist.hint': '把渠道/密钥配置备份到 GitHub 私密 Gist,在多个部署之间同步。',
+  'gist.hint': '把渠道/密钥配置加密后备份到 GitHub Secret Gist,在多个部署之间同步。加密密钥由服务端 GIST_ENC_KEY 提供。',
   'gist.token': 'GitHub Token(ghp_ xxx)',
   'gist.tokenKept': '已保存',
   'gist.tokenPlaceholder': 'ghp_xxxxxxxx',
