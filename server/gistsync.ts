@@ -258,6 +258,8 @@ export function normalizeChannel(raw: Record<string, unknown>): Record<string, u
       key,
       enabled: k.enabled !== false,
       concurrency: Number.isFinite(conc) ? Math.min(16, Math.max(1, conc)) : 1,
+      ...(Number.isFinite(Number(k.learnedIntervalMs)) && Number(k.learnedIntervalMs) > 0
+        ? { learnedIntervalMs: Math.min(120000, Math.round(Number(k.learnedIntervalMs))) } : {}),
       createdAt: clampStr(k.createdAt, 100) || now,
     });
     if (keys.length >= 100) break;
@@ -284,6 +286,7 @@ export function normalizeChannel(raw: Record<string, unknown>): Record<string, u
     baseUrl: sanitizeBaseUrl(raw.baseUrl),
     insecure: raw.insecure === true,
     enabled: raw.enabled !== false,
+    ...(raw.deprecated === true ? { deprecated: true } : {}),
     createdAt: clampStr(raw.createdAt, 100) || now,
     keys,
     models,

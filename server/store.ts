@@ -32,6 +32,8 @@ export interface Channel {
   baseUrl: string;
   insecure: boolean;
   enabled: boolean;
+  /** 已废弃：站点开始收费等原因不再维护；废弃时 enabled 同步置 false，不再探测/测试 */
+  deprecated?: boolean;
   createdAt: string;
   keys: ChannelKey[];
   models: ChannelModel[];

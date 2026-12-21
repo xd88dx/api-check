@@ -191,6 +191,16 @@ export default function App() {
     }
   };
 
+  const handleToggleDeprecated = async (ch: ChannelSummary) => {
+    try {
+      await api.updateChannel(ch.id, { deprecated: !ch.deprecated });
+      await refresh();
+    } catch {
+      setError(t('error.save'));
+      await refresh();
+    }
+  };
+
   const handleReorder = async (ids: string[]) => {
     setChannels((cs) => {
       if (!cs) return cs;
@@ -284,6 +294,7 @@ export default function App() {
             onAdd={() => setView({ mode: 'edit', id: null })}
             onEdit={(id) => setView({ mode: 'edit', id })}
             onDelete={(ch) => setPendingDelete(ch)}
+            onToggleDeprecated={(ch) => void handleToggleDeprecated(ch)}
             onReorder={(ids) => void handleReorder(ids)}
           />
         ) : detailError ? (

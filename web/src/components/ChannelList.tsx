@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ChannelSummary } from '../types';
 import EmptyState from './EmptyState';
 import { formatAgo } from '../shared';
-import { GripIcon, TrashIcon } from './icons';
+import { ArchiveIcon, GripIcon, TrashIcon } from './icons';
 
 interface Props {
   channels: ChannelSummary[] | null;
@@ -11,6 +11,7 @@ interface Props {
   onAdd: () => void;
   onEdit: (id: string) => void;
   onDelete: (ch: ChannelSummary) => void;
+  onToggleDeprecated: (ch: ChannelSummary) => void;
   onReorder: (ids: string[]) => void;
 }
 
@@ -21,7 +22,7 @@ function ratioClass(ok: number, total: number): string {
   return 'warn';
 }
 
-export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete, onReorder }: Props) {
+export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete, onToggleDeprecated, onReorder }: Props) {
   const { t } = useTranslation();
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
@@ -161,8 +162,10 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
                     <span className="row-sub mono">{c.baseUrl}</span>
                   </td>
                   <td>
-                    <span className={`status-pill ${c.enabled ? 'on' : 'off'}`}>
-                      {c.enabled ? t('channel.statusOn') : t('channel.statusOff')}
+                    <span className={`status-pill ${c.deprecated ? 'deprecated' : c.enabled ? 'on' : 'off'}`}>
+                      {c.deprecated
+                        ? t('channel.statusDeprecated')
+                        : c.enabled ? t('channel.statusOn') : t('channel.statusOff')}
                     </span>
                   </td>
                   <td>
@@ -187,6 +190,18 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
                   </td>
                   <td className="cell-muted">{formatAgo(c.lastTestAt, t)}</td>
                   <td className="col-ops">
+                    <button
+                      type="button"
+                      className={`icon-btn${c.deprecated ? ' active' : ''}`}
+                      title={c.deprecated ? t('channel.undeprecate') : t('channel.deprecate')}
+                      aria-label={c.deprecated ? t('channel.undeprecate') : t('channel.deprecate')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleDeprecated(c);
+                      }}
+                    >
+                      <ArchiveIcon />
+                    </button>
                     <button
                       type="button"
                       className="icon-btn danger"

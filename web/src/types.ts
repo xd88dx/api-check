@@ -60,6 +60,7 @@ export interface ChannelSummary {
   baseUrl: string;
   insecure: boolean;
   enabled: boolean;
+  deprecated?: boolean;
   createdAt: string;
   keyCount: number;
   enabledKeyCount: number;
@@ -79,6 +80,7 @@ export interface PublicChannel {
   baseUrl: string;
   insecure: boolean;
   enabled: boolean;
+  deprecated?: boolean;
   createdAt: string;
   keys: PublicKey[];
   models: PublicModel[];

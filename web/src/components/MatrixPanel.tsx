@@ -254,7 +254,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
           />
           <span className="matrix-repeat-hint">{t('matrix.intervalHint')}</span>
         </label>
-        <label className="matrix-repeat">
+        <label className="matrix-check">
           <input
             type="checkbox"
             checked={skipFresh}

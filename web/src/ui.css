@@ -75,6 +75,8 @@
 }
 .status-pill.on { background: var(--ok-soft); color: var(--ok); }
 .status-pill.off { background: var(--muted-soft); color: var(--muted); }
+.status-pill.deprecated { background: var(--warn-soft, var(--muted-soft)); color: var(--warn, var(--muted)); }
+.icon-btn.active { color: var(--warn, var(--accent)); border-color: var(--warn, var(--accent)); }
 
 .count-pill {
   display: inline-block;

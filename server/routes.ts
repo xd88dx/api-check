@@ -43,6 +43,7 @@ const channelUpdateSchema = z
     baseUrl: baseUrlSchema.optional(),
     insecure: z.boolean().optional(),
     enabled: z.boolean().optional(),
+    deprecated: z.boolean().optional(),
   })
   .refine((v) => Object.keys(v).length > 0, 'empty body');
 
@@ -236,6 +237,7 @@ function toPublicChannel(ch: Channel) {
     baseUrl: ch.baseUrl,
     insecure: ch.insecure,
     enabled: ch.enabled,
+    deprecated: ch.deprecated === true,
     createdAt: ch.createdAt,
     keys: ch.keys.map((k) => ({
       id: k.id,
@@ -275,6 +277,7 @@ function toChannelSummary(store: Store, ch: Channel) {
     baseUrl: ch.baseUrl,
     insecure: ch.insecure,
     enabled: ch.enabled,
+    deprecated: ch.deprecated === true,
     createdAt: ch.createdAt,
     keyCount: ch.keys.length,
     enabledKeyCount: ch.keys.filter((k) => k.enabled).length,
@@ -536,6 +539,11 @@ export function createRouter(store: Store, password = ''): Router {
     if (body.baseUrl !== undefined) ch.baseUrl = body.baseUrl;
     if (body.insecure !== undefined) ch.insecure = body.insecure;
     if (body.enabled !== undefined) ch.enabled = body.enabled;
+    if (body.deprecated !== undefined) {
+      ch.deprecated = body.deprecated;
+      // 废弃即停用、恢复废弃即启用，状态只有一个口径
+      ch.enabled = !body.deprecated;
+    }
     await store.saveConfig();
     scheduleMutationSync(store);
     res.json({ channel: toPublicChannel(ch) });

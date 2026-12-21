@@ -148,7 +148,7 @@ export const api = {
   },
   updateChannel(
     id: string,
-    body: { name?: string; baseUrl?: string; insecure?: boolean; enabled?: boolean },
+    body: { name?: string; baseUrl?: string; insecure?: boolean; enabled?: boolean; deprecated?: boolean },
   ): Promise<{ channel: PublicChannel }> {
     return request(`/channels/${enc(id)}`, { method: 'PUT', body: JSON.stringify(body) });
   },
