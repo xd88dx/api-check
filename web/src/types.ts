@@ -62,6 +62,26 @@ export interface PublicModel {
   stale?: boolean;
 }
 
+/** 列表摘要（GET /channels）：计数与状态概览，不带 models/results */
+export interface ChannelSummary {
+  id: string;
+  name: string;
+  baseUrl: string;
+  insecure: boolean;
+  enabled: boolean;
+  createdAt: string;
+  keyCount: number;
+  enabledKeyCount: number;
+  modelCount: number;
+  selectedModelCount: number;
+  probeOk: number;
+  probeTotal: number;
+  resultOk: number;
+  resultTotal: number;
+  catalogAt: string | null;
+  lastTestAt: string | null;
+}
+
 export interface PublicChannel {
   id: string;
   name: string;

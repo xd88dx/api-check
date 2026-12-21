@@ -91,6 +91,8 @@ export function buildProbeRequest(
       okMarkers = ['content'];
       break;
     case 'gemini':
+      // 探测只需确认端点可用，限制返回条数避免整份模型目录传输
+      fetchUrl.searchParams.set('pageSize', '1');
       fetchUrl.searchParams.set('key', apiKey);
       okMarkers = ['models'];
       break;
@@ -117,6 +119,7 @@ async function probeOne(proto: Protocol, opts: ProbeOpts): Promise<ProbeResult> 
     body: spec.body,
     timeoutMs,
     insecure,
+    maxBodyBytes: 256 * 1024,
   });
   const latency = Date.now() - startedAt;
   return {

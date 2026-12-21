@@ -64,7 +64,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
 
   const poll = useCallback(async () => {
     try {
-      const { task: tsk, results } = await api.getTask(channel.id);
+      const { task: tsk, results } = await api.getTask(channel.id, liveCompleted.current);
       applyPoll(tsk, results);
       if (tsk?.running) {
         timer.current = setTimeout(() => void poll(), 500);
@@ -82,7 +82,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
     let cancelled = false;
     void (async () => {
       try {
-        const { task: tsk, results } = await api.getTask(channel.id);
+        const { task: tsk, results } = await api.getTask(channel.id, liveCompleted.current);
         if (cancelled) return;
         if (tsk?.running) {
           applyPoll(tsk, results);
@@ -169,6 +169,24 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
     URL.revokeObjectURL(a.href);
   };
 
+  const summary = useMemo(() => {
+    let ok = 0;
+    let total = 0;
+    let latencySum = 0;
+    for (const m of selectedModels) {
+      for (const k of enabledKeys) {
+        const cell = results?.[m.id]?.[k.id];
+        if (!cell) continue;
+        total++;
+        if (cell.cls === 'ok') {
+          ok++;
+          latencySum += cell.latencyMs;
+        }
+      }
+    }
+    return { ok, total, avgMs: ok ? Math.round(latencySum / ok) : null };
+  }, [selectedModels, enabledKeys, results]);
+
   const progress = useMemo(() => {
     const total = task?.total ?? 0;
     // 并发下以已完成格数为准（current.index 会跳动/回退）
@@ -177,7 +195,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
   }, [task]);
 
   return (
-    <section className="matrix-panel">
+    <section className="matrix-panel" id="section-matrix">
       <div className="content-head">
         <h3>{t('matrix.title')}</h3>
         <div className="catalog-actions">
@@ -263,6 +281,16 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
         </label>
       </div>
 
+      {summary.total > 0 && (
+        <div className="matrix-summary">
+          <span className={`cls-badge cls-${summary.ok === summary.total ? 'ok' : summary.ok ? 'warn' : 'bad'}`}>
+            {t('matrix.summaryOk', { n: summary.ok, total: summary.total })}
+          </span>
+          {summary.avgMs !== null && (
+            <span className="matrix-summary-avg">{t('matrix.summaryAvg', { ms: summary.avgMs })}</span>
+          )}
+        </div>
+      )}
       <div className="matrix-legend">
         <span className="matrix-legend-label">{t('matrix.legend')}</span>
         {(['ok', 'rate_limited', 'timeout', 'unsupported', 'error'] as Cls[]).map((c) => (

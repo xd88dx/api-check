@@ -32,7 +32,7 @@ function canonicalChannels(channels: unknown): unknown[] {
       baseUrl: ch.baseUrl ?? null,
       insecure: ch.insecure === true,
       enabled: ch.enabled !== false,
-      keys: (Array.isArray(ch.keys) ? (ch.keys as Record<string, unknown>[]) : [])
+      keys: [...(Array.isArray(ch.keys) ? (ch.keys as Record<string, unknown>[]) : [])]
         .sort((a, b) => (String(a.label ?? '') < String(b.label ?? '') ? -1 : 1))
         .map((k) => ({
           label: k.label ?? null,
@@ -40,7 +40,7 @@ function canonicalChannels(channels: unknown): unknown[] {
           enabled: k.enabled !== false,
           concurrency: Number.isFinite(Number(k.concurrency)) ? Number(k.concurrency) : 1,
         })),
-      models: (Array.isArray(ch.models) ? (ch.models as Record<string, unknown>[]) : [])
+      models: [...(Array.isArray(ch.models) ? (ch.models as Record<string, unknown>[]) : [])]
         .sort((a, b) => (String(a.id ?? '') < String(b.id ?? '') ? -1 : 1))
         .map((m) => ({
           id: m.id ?? null,
@@ -283,12 +283,13 @@ export async function pullCore(store: Store, reason: string): Promise<SyncOutcom
       repeat: num(td.repeat, 1),
     };
   }
-  await store.saveConfig();
-  await setGist(store, {
+  cfg.gist = {
+    ...cfg.gist!,
     baselineHash: configHash({ channels: raw.channels, testDefaults: raw.testDefaults }),
     syncedAt: Date.now(),
     lastResult: reason,
-  });
+  };
+  await store.saveConfig();
   if (!j.encrypted) {
     await pushCore(store, `${reason}（明文迁移）`);
     return { action: 'pulled', channels: cfg.channels.length, gistId: g.gistId, detail: '已从明文 Gist 迁移为加密存储' };
@@ -352,7 +353,9 @@ export async function syncCore(store: Store, reason: string): Promise<SyncOutcom
   const remoteChanged = remoteHash !== base;
   if (!localChanged && !remoteChanged) {
     if (!remoteCfg.encrypted) return pushCore(store, `${reason}（明文迁移）`);
-    await setGist(store, { syncedAt: Date.now(), lastResult: reason });
+    // 无变化时只更新内存中的同步时间，不每 5 分钟为此写一次盘
+    const cfg = store.getConfig();
+    cfg.gist = { ...cfg.gist!, syncedAt: Date.now(), lastResult: reason };
     return { action: 'same' };
   }
   if (localChanged && !remoteChanged) return pushCore(store, reason);
@@ -391,6 +394,8 @@ async function autoSync(store: Store): Promise<void> {
 
 // 配置增删改后立即检查（短暂去抖合并连续编辑）；不阻塞 HTTP 响应
 export function scheduleMutationSync(store: Store): void {
+  const g = store.getConfig().gist;
+  if (!g?.token || !g.gistId) return;
   if (mutationTimer) clearTimeout(mutationTimer);
   mutationTimer = setTimeout(() => {
     mutationTimer = null;

@@ -50,7 +50,7 @@ interface FetchOpts {
 async function fetchOpenAI(urlStr: string, opts: FetchOpts): Promise<CatalogFetchResult> {
   const url = new URL(urlStr);
   const headers: Record<string, string> = { Authorization: `Bearer ${opts.apiKey}` };
-  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure });
+  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024 });
   const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['data'] });
   if (cls !== 'ok') {
     return { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
@@ -74,7 +74,7 @@ async function fetchAnthropic(urlStr: string, opts: FetchOpts): Promise<CatalogF
     'x-api-key': opts.apiKey,
     'anthropic-version': '2023-06-01',
   };
-  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure });
+  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024 });
   const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['data'] });
   if (cls !== 'ok') {
     return { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
@@ -93,7 +93,7 @@ async function fetchGemini(urlStr: string, opts: FetchOpts): Promise<CatalogFetc
   const url = new URL(urlStr);
   url.searchParams.set('pageSize', '1000');
   url.searchParams.set('key', opts.apiKey);
-  const res = await request({ url, method: 'GET', headers: {}, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure });
+  const res = await request({ url, method: 'GET', headers: {}, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024 });
   const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['models'] });
   if (cls !== 'ok') {
     return { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
@@ -139,9 +139,19 @@ export function pickCatalogProtocol(probe: Record<string, ProbeResult> | undefin
 }
 
 export async function fetchCatalog(opts: CatalogOpts): Promise<CatalogFetchResult> {
-  const proto = pickCatalogProtocol(opts.probe);
-  const urlStr = buildCatalogUrl(opts.baseUrl, proto);
-  return FETCHERS[proto](urlStr, opts);
+  // 首选探测 ok 的协议；失败时依次兜底其他 ok 协议（上游常只对部分协议开放 /models），
+  // 全部失败才报错，错误信息保留首选协议的结果便于排查。
+  const okProtos = (['openai', 'responses', 'anthropic', 'gemini'] as Protocol[]).filter(
+    (p) => opts.probe?.[p]?.cls === 'ok',
+  );
+  const order = okProtos.length > 0 ? okProtos : [pickCatalogProtocol(opts.probe)];
+  let first: CatalogFetchResult | null = null;
+  for (const proto of order) {
+    const result = await FETCHERS[proto](buildCatalogUrl(opts.baseUrl, proto), opts);
+    if (result.ok) return result;
+    first ??= result;
+  }
+  return first!;
 }
 
 /** 将拉到的目录合并到现有 models：

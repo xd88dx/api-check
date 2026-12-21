@@ -1,6 +1,7 @@
 import type {
   BackupPayload,
   CellResult,
+  ChannelSummary,
   GistStatus,
   KeyInput,
   PublicChannel,
@@ -100,11 +101,14 @@ async function request<T>(path: string, init?: RequestInit, replay = true): Prom
 
 export const api = {
   listChannels(): Promise<{
-    channels: PublicChannel[];
+    channels: ChannelSummary[];
     testDefaults: TestDefaults;
     authRequired: boolean;
   }> {
     return request('/channels');
+  },
+  getChannel(id: string): Promise<{ channel: PublicChannel }> {
+    return request(`/channels/${id}`);
   },
   createChannel(body: {
     name: string;
@@ -158,13 +162,17 @@ export const api = {
   startCatalog(id: string): Promise<{ task: TaskState }> {
     return request(`/channels/${id}/catalog`, { method: 'POST' });
   },
-  getTask(id: string): Promise<{
+  getTask(
+    id: string,
+    seenCompleted?: number,
+  ): Promise<{
     task: TaskState | null;
-    /** 矩阵任务时附带该渠道当前结果，供逐格增量上屏 */
+    /** 矩阵任务时附带该渠道当前结果，供逐格增量上屏；完成数未变时服务端省略 */
     results?: Record<string, Record<string, CellResult>>;
     lastTestAt?: string | null;
   }> {
-    return request(`/channels/${id}/task`);
+    const qs = seenCompleted !== undefined && seenCompleted >= 0 ? `?completed=${seenCompleted}` : '';
+    return request(`/channels/${id}/task${qs}`);
   },
   startTest(
     id: string,

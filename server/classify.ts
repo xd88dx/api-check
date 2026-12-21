@@ -30,6 +30,8 @@ export function classify(input: ClassifyInput): Cls {
 
 /** ok 判定：响应体为 JSON 且含传入迹象标记（无标记时仅要求可解析为对象/数组） */
 export function hasOkMarker(body: string, okMarkers: string[]): boolean {
+  // 快速预检：标记字符串都不出现时不必 JSON.parse 整份响应体
+  if (okMarkers.length > 0 && !okMarkers.some((m) => body.includes(`"${m}"`))) return false;
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);

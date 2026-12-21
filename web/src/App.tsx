@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, logout, onUnauthorized } from './api';
-import type { PublicChannel, TestDefaults } from './types';
+import type { ChannelSummary, PublicChannel, TestDefaults } from './types';
 import ChannelList from './components/ChannelList';
 import ChannelEdit from './components/ChannelEdit';
 import LangSwitcher from './components/LangSwitcher';
+import ThemeToggle from './components/ThemeToggle';
 import ConfirmDialog from './components/ConfirmDialog';
 import LoginModal from './components/LoginModal';
 import GistModal from './components/GistModal';
@@ -35,11 +36,12 @@ function hashFromView(v: View): string {
 
 export default function App() {
   const { t } = useTranslation();
-  const [channels, setChannels] = useState<PublicChannel[] | null>(null);
+  const [channels, setChannels] = useState<ChannelSummary[] | null>(null);
+  const [detail, setDetail] = useState<PublicChannel | null>(null);
   const [testDefaults, setTestDefaults] = useState<TestDefaults | null>(null);
   const [view, setView] = useState<View>(viewFromHash);
   const [error, setError] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<PublicChannel | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ChannelSummary | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [authRequired, setAuthRequired] = useState<boolean | null>(null);
   const [gistOpen, setGistOpen] = useState(false);
@@ -63,10 +65,14 @@ export default function App() {
       setTestDefaults(td);
       setAuthRequired(ar);
       setError(null);
+      if (view.mode === 'edit' && view.id) {
+        const { channel } = await api.getChannel(view.id);
+        setDetail(channel);
+      }
     } catch {
       setError(t('error.load'));
     }
-  }, [t]);
+  }, [t, view]);
 
   // M8 §15.1：401 → 弹登录框；登录成功后 api 内部唤醒 loginWaiter 重放原请求。
   // 竞态修复：同一 effect 内先注册 onUnauthorized、后发首请求，顺序有保证；
@@ -138,7 +144,7 @@ export default function App() {
     setChannels((cs) => {
       if (!cs) return cs;
       const byId = new Map(cs.map((c) => [c.id, c]));
-      return ids.map((id) => byId.get(id)).filter((c): c is PublicChannel => Boolean(c));
+      return ids.map((id) => byId.get(id)).filter((c): c is ChannelSummary => Boolean(c));
     });
     try {
       await api.reorderChannels(ids);
@@ -154,9 +160,7 @@ export default function App() {
   };
 
   const editingChannel =
-    view.mode === 'edit' && view.id
-      ? channels?.find((c) => c.id === view.id) ?? null
-      : null;
+    view.mode === 'edit' && view.id && detail?.id === view.id ? detail : null;
 
   return (
     <>
@@ -184,6 +188,7 @@ export default function App() {
                 {t('auth.logout')}
               </button>
             )}
+            <ThemeToggle />
             <LangSwitcher />
           </div>
           <input
@@ -219,8 +224,8 @@ export default function App() {
             onDelete={(ch) => setPendingDelete(ch)}
             onReorder={(ids) => void handleReorder(ids)}
           />
-      ) : channels === null ? (
-        // hash 恢复编辑视图时等数据就绪再挂载编辑页，避免按「新建」初始化后不回填
+      ) : channels === null || (view.id !== null && editingChannel === null) ? (
+        // hash 恢复编辑视图时等详情就绪再挂载编辑页，避免按「新建」初始化后不回填
         <p className="loading-hint"><span className="spinner" aria-hidden="true" />{t('common.loading')}</p>
       ) : (
         <ChannelEdit

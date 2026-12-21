@@ -160,6 +160,19 @@ const zh = {
   'gist.pull': '⬇ 从 Gist 下载',
   'gist.okPush': '已推送：',
   'gist.okPull': '已拉取，本地配置已更新。',
+  'theme.toggle': '切换深浅色',
+  'stats.channels': '渠道',
+  'stats.keys': '启用密钥',
+  'stats.models': '已选模型',
+  'stats.healthy': '探测可用',
+  'channel.models': '模型',
+  'channel.probe': '协议探测',
+  'channel.results': '矩阵可用',
+  'channel.lastTest': '最近测试',
+  'channel.never': '未测试',
+  'catalog.selectedCount': '已选 {{n}} / {{total}}',
+  'matrix.summaryOk': '可用 {{n}}/{{total}}',
+  'matrix.summaryAvg': '平均延迟 {{ms}} ms',
 };
 
 export default zh;

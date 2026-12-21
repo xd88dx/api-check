@@ -165,6 +165,19 @@ const en: Dict = {
   'gist.pull': '⬇ Download from Gist',
   'gist.okPush': 'Pushed: ',
   'gist.okPull': 'Pulled; local config updated.',
+  'theme.toggle': 'Toggle color theme',
+  'stats.channels': 'Channels',
+  'stats.keys': 'Enabled keys',
+  'stats.models': 'Selected models',
+  'stats.healthy': 'Probe OK',
+  'channel.models': 'Models',
+  'channel.probe': 'Protocols',
+  'channel.results': 'Matrix OK',
+  'channel.lastTest': 'Last test',
+  'channel.never': 'Not tested',
+  'catalog.selectedCount': '{{n}} / {{total}} selected',
+  'matrix.summaryOk': '{{n}}/{{total}} available',
+  'matrix.summaryAvg': 'Avg latency {{ms}} ms',
 }
 
 export default en;

@@ -260,9 +260,19 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
   const catalogAt = channel.state?.catalogAt;
 
   return (
-    <section className="catalog-panel">
+    <section className="catalog-panel" id="section-catalog">
       <div className="content-head">
-        <h3>{t('catalog.title')}</h3>
+        <h3>
+          {t('catalog.title')}
+          {channel.models.length > 0 && (
+            <span className="panel-count">
+              {t('catalog.selectedCount', {
+                n: effectiveModels.filter((m) => m.selected).length,
+                total: channel.models.length,
+              })}
+            </span>
+          )}
+        </h3>
         <div className="catalog-actions">
           <button type="button" className="ghost" onClick={() => void selectAll()}>{t('catalog.selectAll')}</button>
           <button type="button" className="ghost" onClick={() => void selectNone()}>{t('catalog.selectNone')}</button>

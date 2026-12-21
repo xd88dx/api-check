@@ -161,6 +161,7 @@ export async function runTest(store: Store, channelId: string, opts: RunTestOpts
             body: spec.body,
             timeoutMs,
             insecure: ch.insecure,
+            maxBodyBytes: 256 * 1024,
             onSent: () => pacer.noteSent(),
           });
           const latency = Date.now() - startedAt;

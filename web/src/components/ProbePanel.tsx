@@ -89,7 +89,7 @@ export default function ProbePanel({ channel, onError, onRefresh }: Props) {
   const running = task?.running === true;
 
   return (
-    <section className="probe-panel">
+    <section className="probe-panel" id="section-probe">
       <div className="content-head">
         <h3>{t('probe.title')}</h3>
         <button type="button" className="primary" disabled={running} onClick={() => void run()}>
@@ -113,6 +113,7 @@ export default function ProbePanel({ channel, onError, onRefresh }: Props) {
         />
         <span className="probe-model-hint">{t('probe.modelHint')}</span>
       </div>
+      <div className="probe-grid">
       {CLS_ORDER.map((proto) => {
         const r: PublicProbeResult | undefined = probe?.[proto];
         if (!r) return null;
@@ -130,6 +131,7 @@ export default function ProbePanel({ channel, onError, onRefresh }: Props) {
           </div>
         );
       })}
+      </div>
       {!probe && !running && <EmptyState text={t('probe.noResult')} />}
     </section>
   );

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { json as expressJson, Router, type Request, type Response, type NextFunction } from 'express';
 import { z, ZodError } from 'zod';
 import type { Store, Channel, ChannelKey, ChannelState, ProbeResult } from './store.js';
@@ -148,7 +148,9 @@ export function authGuard(password: string) {
       next();
       return;
     }
-    if (req.headers['x-auth'] !== password) {
+    const given = Buffer.from(String(req.headers['x-auth'] ?? ''));
+    const expected = Buffer.from(password);
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
@@ -184,6 +186,35 @@ function toPublicChannel(ch: Channel) {
       createdAt: k.createdAt,
     })),
     models: ch.models,
+  };
+}
+
+/**
+ * 列表摘要：只带列表页需要的计数与状态概览，不带 models/results/rawSnippet。
+ * 渠道多、模型多、矩阵结果大时，列表 payload 从几百 KB 降到几 KB；
+ * 编辑页需要的全量数据走 GET /channels/:id。
+ */
+function toChannelSummary(store: Store, ch: Channel) {
+  const st = store.getState().channels[ch.id];
+  const probeValues = st?.probe ? Object.values(st.probe) : [];
+  const cells = st?.results ? Object.values(st.results).flatMap((row) => Object.values(row)) : [];
+  return {
+    id: ch.id,
+    name: ch.name,
+    baseUrl: ch.baseUrl,
+    insecure: ch.insecure,
+    enabled: ch.enabled,
+    createdAt: ch.createdAt,
+    keyCount: ch.keys.length,
+    enabledKeyCount: ch.keys.filter((k) => k.enabled).length,
+    modelCount: ch.models.length,
+    selectedModelCount: ch.models.filter((m) => m.selected).length,
+    probeOk: probeValues.filter((p) => p.cls === 'ok').length,
+    probeTotal: probeValues.length,
+    resultOk: cells.filter((c) => c.cls === 'ok').length,
+    resultTotal: cells.length,
+    catalogAt: st?.catalogAt ?? null,
+    lastTestAt: st?.lastTestAt ?? null,
   };
 }
 
@@ -304,31 +335,44 @@ function replaceKeys(ch: Channel, entries: z.infer<typeof keyEntrySchema>[]): Ch
 
 export function createRouter(store: Store, password = ''): Router {
   const r = Router();
+  r.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    next();
+  });
   r.use(expressJson({ limit: '5mb' }));
   r.use(authGuard(password));
 
   // 登录：校验密码 → {ok:true}；密码即凭据，不发 session/token
   r.post('/login', (req, res) => {
     const body = (req.body ?? {}) as { password?: string };
-    if (String(body.password ?? '') === password) {
+    const given = Buffer.from(String(body.password ?? ''));
+    const expected = Buffer.from(password);
+    if (given.length === expected.length && timingSafeEqual(given, expected)) {
       res.json({ ok: true });
       return;
     }
     res.status(401).json({ error: 'unauthorized' });
   });
 
-  // 渠道列表（key 掩码；附带探测/目录状态；附全局测试默认值供前端预填；附鉴权启用状态）
+  // 渠道列表摘要（计数/状态概览；全量数据走详情接口；附测试默认值与鉴权状态）
   r.get('/channels', (_req, res) => {
-    // 允许浏览器缓存但每次必须 revalidate：数据未变时 Express ETag 回 304，
-    // 省掉全量渠道+结果 JSON 的传输与解析（刷新频繁时体感明显）
+    // 允许浏览器缓存但每次必须 revalidate：数据未变时 Express ETag 回 304
     res.setHeader('Cache-Control', 'private, no-cache');
     res.json({
-      channels: store.getConfig().channels.map((ch) => ({
-        ...toPublicChannel(ch),
-        state: channelStatePublic(store, ch.id),
-      })),
+      channels: store.getConfig().channels.map((ch) => toChannelSummary(store, ch)),
       testDefaults: store.getConfig().testDefaults,
       authRequired: Boolean(password),
+    });
+  });
+
+  // 渠道详情（编辑页全量：key 掩码 + models + 探测/目录/矩阵状态）
+  r.get('/channels/:id', (req, res) => {
+    const ch = findChannel(store, req.params.id);
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.json({
+      channel: { ...toPublicChannel(ch), state: channelStatePublic(store, ch.id) },
     });
   });
 
@@ -476,9 +520,14 @@ export function createRouter(store: Store, password = ''): Router {
     const mem = getTask(ch.id);
     if (mem) {
       const st = store.getState().channels[ch.id];
+      // 前端带上已见的 completed：没新格完成就不重复传整份 results
+      const seenCompleted = Number(req.query.completed);
+      const includeResults =
+        mem.type === 'test' &&
+        !(Number.isInteger(seenCompleted) && seenCompleted === (mem.completed ?? -1) && mem.running);
       res.json({
         task: mem,
-        ...(mem.type === 'test'
+        ...(includeResults
           ? { results: st?.results ?? {}, lastTestAt: st?.lastTestAt ?? null }
           : {}),
       });

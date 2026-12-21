@@ -107,9 +107,7 @@ export default function KeyPanel({ channel, onError }: Props) {
         };
       });
       await api.replaceKeys(channel.id, keys);
-      const { channel: fresh } = await api.listChannels().then((res) => ({
-        channel: res.channels.find((c) => c.id === channel.id)!,
-      }));
+      const { channel: fresh } = await api.getChannel(channel.id);
       setRows(toRows(fresh.keys));
       setRevealedKeys({});
     } catch (err) {
@@ -125,7 +123,7 @@ export default function KeyPanel({ channel, onError }: Props) {
   };
 
   return (
-    <section className="key-panel">
+    <section className="key-panel" id="section-keys">
       <div className="content-head">
         <h3>{t('key.title')}</h3>
         <div>

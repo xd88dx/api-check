@@ -75,8 +75,8 @@ describe('密钥编辑掩码防线（防掩码回填覆盖真 key）', () => {
       body: JSON.stringify({ keys: [{ id: 'k1', label: 'key1', key: mask(KEY), enabled: true, concurrency: 1 }] }),
     });
     expect(res.status).toBe(200);
-    const ch = await fetch(`${baseUrl}/channels`).then((r) => r.json()) as { channels: { keys: { key: string }[] }[] };
-    expect(ch.channels[0]!.keys[0]!.key).toBe(mask(KEY)); // 掩码仍在 = 真 key 未被覆盖
+    const ch = await fetch(`${baseUrl}/channels/c1`).then((r) => r.json()) as { channel: { keys: { key: string }[] } };
+    expect(ch.channel.keys[0]!.key).toBe(mask(KEY)); // 掩码仍在 = 真 key 未被覆盖
     const plain = await fetch(`${baseUrl}/channels/c1/keys/k1/plaintext`).then((r) => r.json()) as { key: string };
     expect(plain.key).toBe(KEY);
   });
@@ -132,12 +132,19 @@ describe('M6 plaintext 端点（H2/H6）', () => {
     expect(body.key).toBe(KEY);
   });
 
-  it('其余出口仍掩码：GET /channels 的 key 为 mask 形态，不出现明文', async () => {
+  it('其余出口仍掩码：列表摘要不含 key，详情 key 为 mask 形态，不出现明文', async () => {
     await setup();
-    const res = await fetch(`${baseUrl}/channels`);
-    const body = (await res.json()) as { channels: { keys: { key: string }[] }[] };
-    expect(body.channels[0]!.keys[0]!.key).toBe(mask(KEY));
-    expect(JSON.stringify(body)).not.toContain(KEY);
+    const list = (await fetch(`${baseUrl}/channels`).then((r) => r.json())) as {
+      channels: { keyCount: number; probeOk: number }[];
+    };
+    expect(list.channels[0]!.keyCount).toBe(1);
+    expect(list.channels[0]!.probeOk).toBe(1);
+    expect(JSON.stringify(list)).not.toContain(KEY);
+    const detail = (await fetch(`${baseUrl}/channels/c1`).then((r) => r.json())) as {
+      channel: { keys: { key: string }[] };
+    };
+    expect(detail.channel.keys[0]!.key).toBe(mask(KEY));
+    expect(JSON.stringify(detail)).not.toContain(KEY);
   });
 
   it('key 不存在 → 404', async () => {
@@ -228,11 +235,11 @@ describe('备份导入导出', () => {
     expect(await res.json()).toMatchObject({ imported: 1, skipped: 1 });
 
     const list = (await fetch(`${baseUrl}/channels`).then((r) => r.json())) as {
-      channels: { id: string; keys: { key: string }[] }[];
+      channels: { id: string; keyCount: number }[];
       testDefaults: { intervalMs: number; repeat: number };
     };
     expect(list.channels.map((c) => c.id)).toEqual(['imported']);
-    expect(list.channels[0]!.keys[0]!.key).toBe(mask(KEY));
+    expect(list.channels[0]!.keyCount).toBe(1);
     expect(list.testDefaults).toMatchObject({ intervalMs: 2500, repeat: 3 });
     expect(store.getConfig().channels[0]!.keys[0]!.key).toBe(KEY);
   });

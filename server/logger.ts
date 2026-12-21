@@ -1,34 +1,50 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+// 轻量 logger：console + 文件双输出。
+// 文件走异步流（不阻塞请求/任务循环），目录跟随 DATA_DIR，
+// 启动时超过 5MB 轮转一份 .1，避免日志无限增长。
+import { createWriteStream, mkdirSync, renameSync, statSync, type WriteStream } from 'node:fs';
+import { join } from 'node:path';
 
-const LOG_DIR = 'data/logs';
-const LOG_FILE = `${LOG_DIR}/start.log`;
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+let stream: WriteStream | null = null;
+let streamFailed = false;
 
-let logDirReady = false;
-function ensureLogDir(): void {
-  if (logDirReady) return;
+function logStream(): WriteStream | null {
+  if (stream || streamFailed) return stream;
   try {
-    mkdirSync(LOG_DIR, { recursive: true });
-    logDirReady = true;
+    const dir = join(process.env.DATA_DIR || 'data', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'start.log');
+    try {
+      if (statSync(file).size > MAX_LOG_BYTES) renameSync(file, `${file}.1`);
+    } catch {
+      // 文件不存在则跳过轮转
+    }
+    stream = createWriteStream(file, { flags: 'a' });
+    stream.on('error', () => {
+      streamFailed = true;
+      stream = null;
+    });
   } catch {
-    logDirReady = true;
+    streamFailed = true;
   }
+  return stream;
 }
 
 type Level = 'info' | 'warn' | 'error';
 
 function write(level: Level, message: string, meta?: unknown): void {
-  ensureLogDir();
-  const time = new Date().toISOString();
-  const metaStr = meta !== undefined ? ' ' + JSON.stringify(meta) : '';
-  const line = `[${time}] [${level.toUpperCase()}] ${message}${metaStr}`;
-  // 双输出：console + 文件追加
+  let metaStr = '';
+  if (meta !== undefined) {
+    try {
+      metaStr = ' ' + JSON.stringify(meta);
+    } catch {
+      metaStr = ' [unserializable meta]';
+    }
+  }
+  const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] ${message}${metaStr}`;
   // eslint-disable-next-line no-console
   console.log(line);
-  try {
-    appendFileSync(LOG_FILE, line + '\n');
-  } catch {
-    // 忽略写日志失败
-  }
+  logStream()?.write(line + '\n');
 }
 
 export const logger = {

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { Store } from './store.js';
 import { createRouter, errorHandler } from './routes.js';
+import { compress } from './compress.js';
 import { startAutoSync, stopAutoSync } from './gistsync.js';
 import { logger } from './logger.js';
 
@@ -27,6 +28,17 @@ async function main() {
   if (folded) await store.saveState();
 
   const app = express();
+  app.disable('x-powered-by');
+  app.use(compress);
+  app.use((_req, res, next) => {
+    // 面板全部资源同源；React 内联 style 需要 style-src unsafe-inline
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+    );
+    next();
+  });
   // M8 §15.1：PANEL_PASSWORD 非空时拦截 /api/*（/api/login 放行）；静态资源与登录框放行
   app.use('/api', createRouter(store, PANEL_PASSWORD));
   app.use(errorHandler);

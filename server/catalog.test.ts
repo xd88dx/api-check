@@ -1,6 +1,7 @@
 // catalog.ts 测试：C4 目录成功/空目录两路 + 手动模型不受同步影响
 import { describe, it, expect, afterAll } from 'vitest';
 import { buildCatalogUrl, fetchCatalog, mergeCatalog } from './catalog.js';
+import type { ProbeResult } from './store.js';
 import { startMock, type MockUpstream } from './mockupstream.js';
 
 const KEY = 'sk-test-0000abcdefgh';
@@ -59,6 +60,25 @@ describe('fetchCatalog（C4）', () => {
     const r = await fetchCatalog({ baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000 });
     expect(r.ok).toBe(false);
     expect(r.error).toContain('auth');
+  });
+
+  it('首选协议目录失败 → 兜底其他 ok 协议', async () => {
+    const m = await start((req, res) => {
+      if (req.url?.includes('/v1beta/models')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ models: [{ name: 'models/gemini-x', supportedGenerationMethods: ['generateContent'] }] }));
+      } else {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      }
+    });
+    const probe: Record<string, ProbeResult> = {
+      openai: { url: '', cls: 'ok', latencyMs: 1, httpStatus: 200, rawSnippet: '', at: '' },
+      gemini: { url: '', cls: 'ok', latencyMs: 1, httpStatus: 200, rawSnippet: '', at: '' },
+    };
+    const r = await fetchCatalog({ baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000, probe });
+    expect(r.ok).toBe(true);
+    expect(r.models.map((x) => x.id)).toEqual(['gemini-x']);
   });
 
   it('buildCatalogUrl：anthropic 剥尾 /v1 拼接 /v1/models；gemini 拼接 /v1beta/models', () => {

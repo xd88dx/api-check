@@ -120,6 +120,26 @@ export default function ChannelEdit({ channel, defaultRepeat, defaultIntervalMs,
       </form>
       {!isNew && channel && (
         <>
+          <nav className="section-nav" aria-label={t('channel.edit')}>
+            {(
+              [
+                ['section-keys', t('key.title')],
+                ['section-catalog', t('catalog.title')],
+                ['section-probe', t('probe.title')],
+                ['section-matrix', t('matrix.title')],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() =>
+                  document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
           {/* M5 §12.4 顺序：密钥 → 目录 → 探测 → 矩阵 */}
           <KeyPanel channel={channel} onError={onError} />
           <CatalogPanel channel={channel} onError={onError} onRefresh={onRefresh} />
