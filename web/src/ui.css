@@ -100,7 +100,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.col-ops { width: 56px; text-align: right !important; }
+.col-ops { width: 1%; white-space: nowrap; text-align: right !important; }
 .channel-table td.col-ops, .key-table td.col-ops { padding-right: 12px; }
 
 .table-wrap {

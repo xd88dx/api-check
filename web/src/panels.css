@@ -8,7 +8,7 @@
   margin-bottom: var(--sp-3);
   max-width: 640px;
 }
-.probe-model-input input { flex: 1; min-width: 220px; }
+.probe-model-input input { flex: 1 1 320px; min-width: 220px; }
 .probe-model-hint { font-size: 12px; color: var(--muted); }
 
 .probe-row {
@@ -109,7 +109,7 @@
   transform: translateY(-50%);
 }
 .field-clear:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
-.catalog-filter-wrap { width: 280px; margin-right: auto; }
+.catalog-filter-wrap { flex: 1 1 280px; max-width: 520px; margin-right: auto; }
 .catalog-add-manual { width: 320px; margin-left: auto; }
 .catalog-add-manual input { padding-right: 32px; }
 .catalog-filter {
