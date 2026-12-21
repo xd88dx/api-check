@@ -166,6 +166,60 @@ async function cleanTmpFiles(dir: string): Promise<void> {
   }
 }
 
+/**
+ * 合并写：写进行中到达的多次 save 只触发一次追加写（捕获最新内容），
+ * 不再每次 save 都排队做一遍全量 stringify+fsync+rename。
+ * 每个 save 的 Promise 在「包含其调用时刻之后状态的那次写」完成后才 resolve，
+ * 因此 await save 的调用方仍能保证落盘。
+ */
+class CoalescedWriter {
+  private pumping = false;
+  private dirty = false;
+  private waiters: Array<{ resolve: () => void; reject: (e: unknown) => void }> = [];
+  private idleWaiters: Array<() => void> = [];
+
+  constructor(private readonly write: () => Promise<void>) {}
+
+  save(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
+      if (this.pumping) {
+        this.dirty = true;
+      } else {
+        this.pumping = true;
+        void this.pump();
+      }
+    });
+  }
+
+  private async pump(): Promise<void> {
+    try {
+      do {
+        this.dirty = false;
+        const waiters = this.waiters;
+        this.waiters = [];
+        try {
+          await this.write();
+          for (const w of waiters) w.resolve();
+        } catch (e) {
+          for (const w of waiters) w.reject(e);
+        }
+      } while (this.dirty || this.waiters.length > 0);
+    } finally {
+      this.pumping = false;
+      const idle = this.idleWaiters;
+      this.idleWaiters = [];
+      for (const fn of idle) fn();
+    }
+  }
+
+  /** 等当前写（含合并的追加写）全部完成；空闲时立即返回 */
+  idle(): Promise<void> {
+    if (!this.pumping) return Promise.resolve();
+    return new Promise<void>((resolve) => this.idleWaiters.push(resolve));
+  }
+}
+
 // ---------- Store ----------
 
 export class Store {
@@ -174,8 +228,8 @@ export class Store {
   private statePath: string;
   private config: ChannelsConfig;
   private state: ChannelsState;
-  private configQueue: Promise<void> = Promise.resolve();
-  private stateQueue: Promise<void> = Promise.resolve();
+  private configWriter: CoalescedWriter;
+  private stateWriter: CoalescedWriter;
 
   constructor(dataDir = 'data') {
     this.dataDir = dataDir;
@@ -183,6 +237,13 @@ export class Store {
     this.statePath = join(dataDir, 'channels-state.json');
     this.config = defaultConfig();
     this.state = defaultState();
+    // config 含 key、需人工可读，保持格式化；state 是高频写的结果数据，用紧凑 JSON
+    this.configWriter = new CoalescedWriter(() =>
+      atomicWriteFile(this.configPath, JSON.stringify(this.config, null, 2)),
+    );
+    this.stateWriter = new CoalescedWriter(() =>
+      atomicWriteFile(this.statePath, JSON.stringify(this.state)),
+    );
   }
 
   /** 启动全量恢复；文件缺失/损坏时用默认值；旧版本字段缺失补默认值 */
@@ -219,24 +280,17 @@ export class Store {
     return this.state;
   }
 
-  /** 原子落盘 config；并发调用串行化 */
+  /** 原子落盘 config；并发调用合并写（见 CoalescedWriter） */
   saveConfig(): Promise<void> {
-    const run = () => atomicWriteFile(this.configPath, JSON.stringify(this.config, null, 2));
-    const write = this.configQueue.then(run, run);
-    this.configQueue = write.catch(() => {});
-    return write;
+    return this.configWriter.save();
   }
 
-  /** 原子落盘 state；并发调用串行化 */
+  /** 原子落盘 state；并发调用合并写（见 CoalescedWriter） */
   saveState(): Promise<void> {
-    const run = () => atomicWriteFile(this.statePath, JSON.stringify(this.state, null, 2));
-    const write = this.stateQueue.then(run, run);
-    this.stateQueue = write.catch(() => {});
-    return write;
+    return this.stateWriter.save();
   }
 
   async flush(): Promise<void> {
-    await this.configQueue;
-    await this.stateQueue;
+    await Promise.all([this.configWriter.idle(), this.stateWriter.idle()]);
   }
 }

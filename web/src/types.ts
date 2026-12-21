@@ -80,7 +80,11 @@ export interface TaskState {
   stopped: boolean;
   currentIndex: number;
   total: number;
+  /** 矩阵已完成格数（进度以此为准） */
+  completed?: number;
   current?: { modelId: string; keyId: string; index: number };
+  /** 矩阵并发时所有在飞格 */
+  currents?: { modelId: string; keyId: string; index: number }[];
   error?: string;
   startedAt: string;
   finishedAt?: string;

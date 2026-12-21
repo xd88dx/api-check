@@ -135,7 +135,7 @@ const zh = {
   'matrix.retrySuccess': '重试 {{n}} 次后成功',
   'matrix.retryAllFail': '重试 {{n}} 次均失败',
   'matrix.interval': '间隔 (ms)',
-  'matrix.intervalHint': '（请求间强制等待，≥0）',
+  'matrix.intervalHint': '（同一密钥请求启动间隔，≥0）',
   'matrix.keyCol': '密钥 {{label}}',
   'matrix.cls.ok': '可用',
   'matrix.cls.unsupported': '端点不存在',

@@ -99,6 +99,20 @@ describe('Store', () => {
     expect(s2.getState().channels['c1']?.catalogAt).toBe('2026-01-01T00:00:00.000Z');
   });
 
+  it('高频 saveState 合并写：全部 resolve 且最终内容为最新，state 为紧凑 JSON', async () => {
+    const s = new Store(tmpDir);
+    await s.init();
+    const saves: Promise<void>[] = [];
+    for (let i = 0; i < 50; i++) {
+      s.getState().channels['c1'] = { catalogAt: `t${i}` };
+      saves.push(s.saveState());
+    }
+    await Promise.all(saves);
+    const raw = await readFile(join(tmpDir, 'channels-state.json'), 'utf8');
+    expect(JSON.parse(raw).channels.c1.catalogAt).toBe('t49');
+    expect(raw).not.toContain('\n');
+  });
+
   it('data 目录下无 .tmp 残留', async () => {
     const s = new Store(tmpDir);
     await s.init();

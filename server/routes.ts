@@ -319,6 +319,9 @@ export function createRouter(store: Store, password = ''): Router {
 
   // 渠道列表（key 掩码；附带探测/目录状态；附全局测试默认值供前端预填；附鉴权启用状态）
   r.get('/channels', (_req, res) => {
+    // 允许浏览器缓存但每次必须 revalidate：数据未变时 Express ETag 回 304，
+    // 省掉全量渠道+结果 JSON 的传输与解析（刷新频繁时体感明显）
+    res.setHeader('Cache-Control', 'private, no-cache');
     res.json({
       channels: store.getConfig().channels.map((ch) => ({
         ...toPublicChannel(ch),
@@ -409,6 +412,7 @@ export function createRouter(store: Store, password = ''): Router {
     const ch = findChannel(store, req.params.id);
     const k = ch.keys.find((x) => x.id === req.params.keyId);
     if (!k) throw new HttpError(404, 'key not found');
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ key: k.key });
   });
 
@@ -464,12 +468,20 @@ export function createRouter(store: Store, password = ''): Router {
     res.status(202).json({ task });
   });
 
-  // 任务进度轮询（无内存任务时回退到 state 快照，重启恢复场景）
+  // 任务进度轮询（无内存任务时回退到 state 快照，重启恢复场景）。
+  // 矩阵任务附带该渠道当前 results，前端逐格增量上屏，不必等整轮结束再全量刷新。
   r.get('/channels/:id/task', (req, res) => {
     const ch = findChannel(store, req.params.id);
+    res.setHeader('Cache-Control', 'no-store');
     const mem = getTask(ch.id);
     if (mem) {
-      res.json({ task: mem });
+      const st = store.getState().channels[ch.id];
+      res.json({
+        task: mem,
+        ...(mem.type === 'test'
+          ? { results: st?.results ?? {}, lastTestAt: st?.lastTestAt ?? null }
+          : {}),
+      });
       return;
     }
     const snap = store.getState().channels[ch.id]?.task;

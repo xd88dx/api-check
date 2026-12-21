@@ -7,13 +7,23 @@ import { logger } from './logger.js';
 
 export type TaskType = 'probe' | 'catalog' | 'test';
 
+export interface CurrentCell {
+  modelId: string;
+  keyId: string;
+  index: number;
+}
+
 export interface TaskState {
   type: TaskType;
   running: boolean;
   stopped: boolean;
   currentIndex: number;
   total: number;
-  current?: { modelId: string; keyId: string; index: number };
+  /** 矩阵已完成格数（进度以此为准，并发下 current.index 不再单调） */
+  completed?: number;
+  current?: CurrentCell;
+  /** 矩阵并发时所有在飞格（current 保留为最近启动的一格，兼容旧前端/快照） */
+  currents?: CurrentCell[];
   error?: string;
   startedAt: string;
   finishedAt?: string;
@@ -73,6 +83,7 @@ export async function finishTask(store: Store, channelId: string, error?: string
   const task = tasks.get(channelId);
   if (!task) return;
   task.running = false;
+  task.currents = [];
   if (error) task.error = error;
   task.finishedAt = new Date().toISOString();
   await persistSnapshot(store, channelId, task);

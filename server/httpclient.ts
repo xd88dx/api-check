@@ -18,14 +18,26 @@ export interface RequestOptions {
   timeoutMs: number; // 静默超时
   insecure?: boolean;
   maxBodyBytes?: number;
+  /** 请求数据实际刷到 socket 时回调（冷连接握手后才触发），供节流校正 */
+  onSent?: () => void;
 }
 
+// 连接复用：Agent 按协议+证书校验模式缓存，矩阵/探测的连续请求复用同一条
+// TCP+TLS 连接，不再每请求重新握手。maxSockets 给并发矩阵留足并行度。
+const agents = new Map<string, http.Agent | https.Agent>();
+
 function agentFor(url: URL, insecure: boolean): http.Agent | https.Agent {
-  const opts = { keepAlive: false, maxSockets: 1 };
-  if (url.protocol === 'https:') {
-    return new https.Agent({ ...opts, rejectUnauthorized: !insecure });
+  const cacheKey = `${url.protocol}:${insecure ? 'insecure' : 'secure'}`;
+  let agent = agents.get(cacheKey);
+  if (!agent) {
+    const opts = { keepAlive: true, keepAliveMsecs: 1000, maxSockets: 64, maxFreeSockets: 16 };
+    agent =
+      url.protocol === 'https:'
+        ? new https.Agent({ ...opts, rejectUnauthorized: !insecure })
+        : new http.Agent(opts);
+    agents.set(cacheKey, agent);
   }
-  return new http.Agent(opts);
+  return agent;
 }
 
 export function request(opts: RequestOptions): Promise<RawResponse> {
@@ -35,11 +47,15 @@ export function request(opts: RequestOptions): Promise<RawResponse> {
 
   return new Promise((resolve) => {
     let silenceTimedOut = false; // 静默超时标记（区别于普通网络错误）
+    const finalHeaders =
+      body !== undefined && headers['Content-Length'] === undefined
+        ? { ...headers, 'Content-Length': String(Buffer.byteLength(body)) }
+        : headers;
     const req = mod.request(
       url,
       {
         method,
-        headers,
+        headers: finalHeaders,
         agent: agentFor(url, insecure),
         timeout: timeoutMs, // socket 空闲超时（静默计时）
       },
@@ -60,6 +76,7 @@ export function request(opts: RequestOptions): Promise<RawResponse> {
         });
       },
     );
+    if (opts.onSent) req.on('finish', opts.onSent);
     req.on('timeout', () => {
       silenceTimedOut = true;
       req.destroy();

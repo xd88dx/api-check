@@ -139,8 +139,40 @@ export interface ProbeAllOpts {
   model?: string | string[]; // 目录非空时传候选模型（string 单候选或 string[] 最多取前 3 个），否则用占位模型
 }
 
+async function probeProtocol(
+  proto: Protocol,
+  opts: ProbeAllOpts,
+  candidates: string[],
+  perTimeout: number,
+): Promise<ProbeResult> {
+  let last: ProbeResult | null = null;
+  for (const model of candidates) {
+    try {
+      last = await probeOne(proto, { ...opts, model, timeoutMs: perTimeout });
+    } catch {
+      last = {
+        url: buildProbeUrl(opts.baseUrl, proto),
+        cls: 'error',
+        latencyMs: 0,
+        httpStatus: null,
+        rawSnippet: '',
+        at: new Date().toISOString(),
+        model,
+      };
+    }
+    if (!shouldSwitchCandidate(last)) break; // 非 timeout/error → 定案
+  }
+  // 全部候选失败：cls 取最后一个候选结果，rawSnippet 前缀注明
+  if (last && shouldSwitchCandidate(last) && candidates.length > 1) {
+    last = {
+      ...last,
+      rawSnippet: `candidates:${candidates.join(',')} all failed\n${last.rawSnippet}`,
+    };
+  }
+  return last!;
+}
+
 export async function probeAll(opts: ProbeAllOpts): Promise<Record<string, ProbeResult>> {
-  const result: Record<string, ProbeResult> = {};
   // 候选模型：目录非空时按目录顺序最多取 3 个；否则占位单候选
   const rawCandidates = opts.model
     ? Array.isArray(opts.model) ? opts.model : [opts.model]
@@ -150,33 +182,15 @@ export async function probeAll(opts: ProbeAllOpts): Promise<Record<string, Probe
   const perTimeout = candidates.length > 1
     ? Math.min(opts.timeoutMs ?? 60000, CANDIDATE_TIMEOUT_CAP_MS)
     : (opts.timeoutMs ?? 60000);
-  for (const proto of PROTOCOLS) {
-    let last: ProbeResult | null = null;
-    for (const model of candidates) {
-      try {
-        last = await probeOne(proto, { ...opts, model, timeoutMs: perTimeout });
-      } catch {
-        last = {
-          url: buildProbeUrl(opts.baseUrl, proto),
-          cls: 'error',
-          latencyMs: 0,
-          httpStatus: null,
-          rawSnippet: '',
-          at: new Date().toISOString(),
-          model,
-        };
-      }
-      if (!shouldSwitchCandidate(last)) break; // 非 timeout/error → 定案
-    }
-    // 全部候选失败：cls 取最后一个候选结果，rawSnippet 前缀注明
-    if (last && shouldSwitchCandidate(last) && candidates.length > 1) {
-      last = {
-        ...last,
-        rawSnippet: `candidates:${candidates.join(',')} all failed\n${last.rawSnippet}`,
-      };
-    }
-    result[proto] = last!;
-  }
+  // 四协议互不依赖，并行探测（候选模型在协议内仍串行换）；总耗时≈最慢协议，
+  // 不再是四协议之和。结果按固定协议顺序组装，展示顺序不变。
+  const settled = await Promise.all(
+    PROTOCOLS.map((proto) => probeProtocol(proto, opts, candidates, perTimeout)),
+  );
+  const result: Record<string, ProbeResult> = {};
+  PROTOCOLS.forEach((proto, i) => {
+    result[proto] = settled[i]!;
+  });
   return result;
 }
 

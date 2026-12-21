@@ -26,7 +26,7 @@ function okBody(): string {
   return JSON.stringify({ choices: [{ message: { content: 'pong' } }] });
 }
 
-async function setupChannel(mock: MockUpstream, modelIds: string[]) {
+async function setupChannel(mock: MockUpstream, modelIds: string[], concurrency = 1) {
   const dataDir = await mkdtemp(join(tmpdir(), 'api-check-runner-'));
   dirs.push(dataDir);
   const store = new Store(dataDir);
@@ -42,9 +42,9 @@ async function setupChannel(mock: MockUpstream, modelIds: string[]) {
     keys: ['k1', 'k2'].map((id, i) => ({
       id,
       label: `key${i + 1}`,
-      key: KEY,
+      key: `${KEY}-${id}`,
       enabled: true,
-      concurrency: 1,
+      concurrency,
       createdAt: now,
     })),
     models: modelIds.map((id) => ({ id, selected: true, source: 'catalog' as const })),
@@ -59,24 +59,55 @@ async function setupChannel(mock: MockUpstream, modelIds: string[]) {
 }
 
 describe('runTest', () => {
-  it('D1 串行：请求到达时刻间隔 ≥ intervalMs', async () => {
-    const arrivals: number[] = [];
-    const m = await start((_req, res) => {
-      arrivals.push(Date.now());
+  it('D1 按密钥并行：同密钥启动间隔 ≥ intervalMs，不同密钥不互相等待', async () => {
+    const arrivals: Array<{ at: number; auth: string }> = [];
+    const m = await start((req, res) => {
+      arrivals.push({ at: Date.now(), auth: String(req.headers.authorization ?? '') });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(okBody());
     });
     const { store, channelId } = await setupChannel(m, ['m1', 'm2']);
     acquireTask(channelId, 'test', 0);
+    const t0 = Date.now();
     await runTest(store, channelId, { intervalMs: 250, timeoutMs: 3000 });
+    const elapsed = Date.now() - t0;
     expect(arrivals).toHaveLength(4);
-    for (let i = 1; i < arrivals.length; i++) {
-      expect(arrivals[i] - arrivals[i - 1]).toBeGreaterThanOrEqual(250);
+    // 同一密钥相邻启动间隔 ≥ intervalMs（10ms 计时容差）
+    for (const id of ['k1', 'k2']) {
+      const times = arrivals.filter((a) => a.auth.endsWith(`-${id}`)).map((a) => a.at);
+      expect(times).toHaveLength(2);
+      expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(240);
     }
+    // 两密钥并行：总耗时远小于旧版全局串行的 3×250ms 等待
+    expect(elapsed).toBeLessThan(600);
     const results = store.getState().channels['c1']!.results!;
     expect(Object.keys(results).sort()).toEqual(['m1', 'm2']);
     expect(results['m1']!['k1']!.cls).toBe('ok');
     expect(store.getState().channels['c1']!.lastTestAt).toBeTruthy();
+  });
+
+  it('密钥 concurrency>1：同密钥多格重叠在飞', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const m = await start((_req, res) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      setTimeout(() => {
+        inFlight--;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(okBody());
+      }, 150);
+    });
+    const { store, channelId } = await setupChannel(m, ['m1', 'm2', 'm3', 'm4'], 4);
+    acquireTask(channelId, 'test', 0);
+    const t0 = Date.now();
+    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 3000, keyIds: ['k1'] });
+    const elapsed = Date.now() - t0;
+    expect(m.requests).toHaveLength(4);
+    expect(maxInFlight).toBeGreaterThanOrEqual(3);
+    // 串行需 ≥600ms，并发 4 应一波完成
+    expect(elapsed).toBeLessThan(450);
+    expect(getTask(channelId)!.completed).toBe(4);
   });
 
   it('D2 中断：队列清空、stopped 落盘、已完成格保留、无僵尸请求', async () => {
@@ -89,7 +120,8 @@ describe('runTest', () => {
     const { store, channelId } = await setupChannel(m, ['m1', 'm2', 'm3']);
     acquireTask(channelId, 'test', 0);
     const runP = runTest(store, channelId, { intervalMs: 60, timeoutMs: 3000 });
-    await new Promise((r) => setTimeout(r, 350));
+    // 两密钥并行：约 100ms 完成第一行、第二行在飞；此时中断应保留已完成格、清队列
+    await new Promise((r) => setTimeout(r, 150));
     expect(stopAllTestTasks()).toBe(1);
     await runP;
     const task = getTask(channelId)!;
@@ -396,7 +428,7 @@ describe('M7 失败重试语义（I1–I3，取代 §12.1 连通率）', () => {
     acquireTask(channelId, 'test', 0);
     await runTest(store, channelId, { intervalMs: 250, timeoutMs: 3000, repeat: 3, keyIds: [keyIds[0]] });
     expect(arrivals).toHaveLength(2); // 第二次成功即停
-    expect(arrivals[1]! - arrivals[0]!).toBeGreaterThanOrEqual(250);
+    expect(arrivals[1]! - arrivals[0]!).toBeGreaterThanOrEqual(240); // 10ms 计时容差
     const cell = store.getState().channels['c1']!.results!['m1']![keyIds[0]]!;
     expect(cell.cls).toBe('ok');
     expect(cell.repeats).toHaveLength(2); // 1 次重试后成功

@@ -1,5 +1,6 @@
 import type {
   BackupPayload,
+  CellResult,
   GistStatus,
   KeyInput,
   PublicChannel,
@@ -157,7 +158,12 @@ export const api = {
   startCatalog(id: string): Promise<{ task: TaskState }> {
     return request(`/channels/${id}/catalog`, { method: 'POST' });
   },
-  getTask(id: string): Promise<{ task: TaskState | null }> {
+  getTask(id: string): Promise<{
+    task: TaskState | null;
+    /** 矩阵任务时附带该渠道当前结果，供逐格增量上屏 */
+    results?: Record<string, Record<string, CellResult>>;
+    lastTestAt?: string | null;
+  }> {
     return request(`/channels/${id}/task`);
   },
   startTest(

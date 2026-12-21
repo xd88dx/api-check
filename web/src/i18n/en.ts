@@ -139,7 +139,7 @@ const en: Dict = {
   'matrix.retrySuccess': 'Succeeded after {{n}} retries',
   'matrix.retryAllFail': 'All {{n}} attempts failed',
   'matrix.interval': 'Interval (ms)',
-  'matrix.intervalHint': '(forced pause between requests, ≥0)',
+  'matrix.intervalHint': '(min. start interval per key, ≥0)',
   'matrix.keyCol': 'Key {{label}}',
   'matrix.cls.ok': 'OK',
   'matrix.cls.unsupported': 'Endpoint not found',

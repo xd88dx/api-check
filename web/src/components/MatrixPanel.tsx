@@ -45,12 +45,27 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
   const [diffOpen, setDiffOpen] = useState(false);
   const [repeat, setRepeat] = useState(defaultRepeat);
   const [intervalMs, setIntervalMs] = useState(defaultIntervalMs);
+  // 轮询带回的增量结果：逐格上屏，不必等整轮结束。仅在完成格数变化时更新引用，
+  // 避免每 500ms 轮询都让整张表重渲染。
+  const [liveResults, setLiveResults] = useState<Record<string, Record<string, CellResult>> | null>(null);
+  const liveCompleted = useRef(-1);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const applyPoll = useCallback(
+    (tsk: TaskState | null, results?: Record<string, Record<string, CellResult>>) => {
+      setTask(tsk);
+      if (results && (tsk?.completed ?? -1) !== liveCompleted.current) {
+        liveCompleted.current = tsk?.completed ?? -1;
+        setLiveResults(results);
+      }
+    },
+    [],
+  );
 
   const poll = useCallback(async () => {
     try {
-      const { task: tsk } = await api.getTask(channel.id);
-      setTask(tsk);
+      const { task: tsk, results } = await api.getTask(channel.id);
+      applyPoll(tsk, results);
       if (tsk?.running) {
         timer.current = setTimeout(() => void poll(), 500);
       } else if (tsk && !tsk.running) {
@@ -60,17 +75,17 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
     } catch {
       /* ignore */
     }
-  }, [channel.id, onRefresh]);
+  }, [channel.id, onRefresh, applyPoll]);
 
   // M5 G6 加固：挂载时若已有运行中任务恢复轮询（整页刷新、hash 持久化兜底）
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const { task: tsk } = await api.getTask(channel.id);
+        const { task: tsk, results } = await api.getTask(channel.id);
         if (cancelled) return;
         if (tsk?.running) {
-          setTask(tsk);
+          applyPoll(tsk, results);
           timer.current = setTimeout(() => void poll(), 500);
         }
       } catch {
@@ -81,15 +96,20 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
       cancelled = true;
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [channel.id, poll]);
+  }, [channel.id, poll, applyPoll]);
 
-  const selectedModels = channel.models.filter((m) => m.selected);
-  const enabledKeys = channel.keys.filter((k) => k.enabled);
-  const results = channel.state?.results;
+  const selectedModels = useMemo(() => channel.models.filter((m) => m.selected), [channel.models]);
+  const enabledKeys = useMemo(() => channel.keys.filter((k) => k.enabled), [channel.keys]);
+  const results = liveResults ?? channel.state?.results;
   const running = task?.running === true;
+  const currentCells = useMemo(() => {
+    const cells = task?.currents?.length ? task.currents : task?.current ? [task.current] : [];
+    return new Set(cells.map((c) => JSON.stringify([c.modelId, c.keyId])));
+  }, [task?.currents, task?.current]);
 
   const run = async () => {
     setLastError(null);
+    liveCompleted.current = -1;
     try {
       const r = Math.min(10, Math.max(1, Math.round(repeat) || 1));
       const iv = Math.max(0, Math.round(intervalMs) || 0);
@@ -151,7 +171,8 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
 
   const progress = useMemo(() => {
     const total = task?.total ?? 0;
-    const idx = task?.current?.index ?? (task?.running ? 0 : total);
+    // 并发下以已完成格数为准（current.index 会跳动/回退）
+    const idx = task?.completed ?? task?.current?.index ?? (task?.running ? 0 : total);
     return { idx, total };
   }, [task]);
 
@@ -190,7 +211,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
 
       {running && task && (
         <div className="matrix-progress">
-          <span>{t('matrix.progress', { n: progress.idx + 1, total: progress.total })}</span>
+          <span>{t('matrix.progress', { n: Math.min(progress.idx + 1, progress.total), total: progress.total })}</span>
           <div className="progress-track">
             <div
               className="progress-fill"
@@ -289,7 +310,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
                 <th className="matrix-model" title={m.id}>{m.id}</th>
                 {enabledKeys.map((k) => {
                   const cell = results?.[m.id]?.[k.id];
-                  const isCurrent = task?.current?.modelId === m.id && task?.current?.keyId === k.id;
+                  const isCurrent = currentCells.has(JSON.stringify([m.id, k.id]));
                   const repeats = cell?.repeats;
                   // M7 §14：色块按最终 cls；有重试经历附标注（成功=重试 K 次后成功，全败=重试 N 次均失败）
                   const color = cell ? CLS_COLORS[cell.cls] : '';

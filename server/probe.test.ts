@@ -199,6 +199,22 @@ describe('probeAll 多候选换模型（坏模型/拥堵适配）', () => {
   });
 });
 
+describe('probeAll 四协议并行', () => {
+  it('每协议 300ms 延迟时总耗时≈单协议而非四倍', async () => {
+    const m = await start((_req, res) => {
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [], content: [], models: [], output_text: 'x' }));
+      }, 300);
+    });
+    const t0 = Date.now();
+    const r = await probeAll({ baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000 });
+    const elapsed = Date.now() - t0;
+    expect(Object.keys(r).sort()).toEqual(['anthropic', 'gemini', 'openai', 'responses']);
+    expect(elapsed).toBeLessThan(800); // 串行需 ≥1200ms
+  });
+});
+
 describe('firstOkProtocol', () => {
   it('按 openai → responses → anthropic → gemini 顺序取第一个 ok', () => {
     const probe = {

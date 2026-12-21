@@ -37,7 +37,19 @@ async function main() {
       existsSync,
     ) ?? resolve(__dirname, '..', '..', 'web', 'dist');
   if (existsSync(webDist)) {
-    app.use(express.static(webDist));
+    // Vite 产物文件名带内容哈希，可长缓存 immutable；index.html 必须每次 revalidate，
+    // 否则发版后浏览器拿旧入口引用已删除的旧资产。
+    app.use(
+      express.static(webDist, {
+        maxAge: '1y',
+        immutable: true,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get(/^(?!\/api\/).*/, (_req, res) => {
       res.sendFile(resolve(webDist, 'index.html'));
     });
@@ -57,7 +69,9 @@ async function main() {
   startAutoSync(store);
   const shutdown = () => {
     stopAutoSync();
-    process.exit(0);
+    // 落盘是合并写的：退出前等最后一批写完，避免丢最近的结果/配置
+    void store.flush().finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

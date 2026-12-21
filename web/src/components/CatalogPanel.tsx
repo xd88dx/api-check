@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
-import type { PublicChannel, TaskState } from '../types';
+import type { PublicChannel, PublicModel, TaskState } from '../types';
 import EmptyState from './EmptyState';
 import { CopyIcon, PlusIcon, XIcon } from './icons';
 
@@ -22,6 +22,67 @@ function formatAgo(iso: string, t: (k: string, o?: Record<string, unknown>) => s
   return `${d} ${t('catalog.days')} ${t('catalog.ago')}`;
 }
 
+/** 单个模型 chip，memo 后过滤输入/轮询重渲染时未变化的 chip 不重绘 */
+const ModelChip = memo(function ModelChip({
+  m,
+  copied,
+  onToggle,
+  onCopy,
+  onRemove,
+}: {
+  m: PublicModel;
+  copied: boolean;
+  onToggle: (id: string, selected: boolean) => void;
+  onCopy: (id: string) => void;
+  onRemove: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <label
+      className={`chip ${m.selected ? 'selected' : ''} ${m.source} ${
+        m.source === 'manual' || m.stale ? 'chip-missing' : ''
+      }`}
+    >
+      <input
+        type="checkbox"
+        checked={m.selected}
+        onChange={(e) => onToggle(m.id, e.target.checked)}
+      />
+      <span className="chip-name">{m.id}</span>
+      <button
+        type="button"
+        className="chip-copy"
+        title={t('catalog.copyModel')}
+        aria-label={t('catalog.copyModel')}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onCopy(m.id);
+        }}
+      >
+        <CopyIcon size={12} />
+      </button>
+      {copied && <span className="chip-copied">{t('common.copied')}</span>}
+      {m.contextHint && <span className="chip-hint">{m.contextHint}</span>}
+      {(m.source === 'manual' || m.stale) && (
+        <button
+          type="button"
+          className="chip-x"
+          title={t('catalog.removeModel')}
+          aria-label={t('catalog.removeModel')}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onRemove(m.id);
+          }}
+        >
+          ×
+        </button>
+      )}
+    </label>
+  );
+});
+
 export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
   const { t } = useTranslation();
   const [task, setTask] = useState<TaskState | null>(null);
@@ -39,16 +100,19 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
     };
   }, []);
 
-  const copyModelId = async (id: string) => {
-    try {
-      await navigator.clipboard.writeText(id);
-      setCopiedModelId(id);
-      if (copiedTimer.current) clearTimeout(copiedTimer.current);
-      copiedTimer.current = setTimeout(() => setCopiedModelId(null), 1500);
-    } catch {
-      onError(t('catalog.copyFailed'));
-    }
-  };
+  const copyModelId = useCallback(
+    async (id: string) => {
+      try {
+        await navigator.clipboard.writeText(id);
+        setCopiedModelId(id);
+        if (copiedTimer.current) clearTimeout(copiedTimer.current);
+        copiedTimer.current = setTimeout(() => setCopiedModelId(null), 1500);
+      } catch {
+        onError(t('catalog.copyFailed'));
+      }
+    },
+    [onError, t],
+  );
 
   const poll = useCallback(async () => {
     try {
@@ -98,32 +162,78 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
     }
   };
 
-  // 过滤只影响展示，不影响勾选状态/手动添加/重取（§12.3）
-  const kw = filter.trim().toLowerCase();
-  const visibleModels = kw
-    ? channel.models.filter((m) => m.id.toLowerCase().includes(kw))
-    : channel.models;
+  // 乐观勾选：点击立即变色，接口+全量刷新在后台完成；失败回滚并报错。
+  // overrides 覆盖在服务端数据之上，刷新回来后清除对应项。
+  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const effectiveModels = useMemo(
+    () =>
+      Object.keys(overrides).length === 0
+        ? channel.models
+        : channel.models.map((m) =>
+            m.id in overrides && overrides[m.id] !== m.selected
+              ? { ...m, selected: overrides[m.id]! }
+              : m,
+          ),
+    [channel.models, overrides],
+  );
+  const effectiveRef = useRef(effectiveModels);
+  effectiveRef.current = effectiveModels;
 
-  const toggle = async (id: string, selected: boolean) => {
-    const next = channel.models.map((m) => (m.id === id ? { ...m, selected } : m));
-    await api.updateModels(channel.id, { selected: next.filter((m) => m.selected).map((m) => m.id) });
-    await onRefresh();
-  };
+  // 过滤只影响展示，不影响勾选状态/手动添加/重取（§12.3）。
+  // deferred 让输入框先响应、列表过滤稍后跟上，模型多时打字不卡。
+  const deferredFilter = useDeferredValue(filter);
+  const kw = deferredFilter.trim().toLowerCase();
+  const visibleModels = useMemo(
+    () => (kw ? effectiveModels.filter((m) => m.id.toLowerCase().includes(kw)) : effectiveModels),
+    [effectiveModels, kw],
+  );
+
+  const applySelected = useCallback(
+    async (nextSelected: Set<string>, touched: string[]) => {
+      setOverrides((prev) => {
+        const next = { ...prev };
+        for (const id of touched) next[id] = nextSelected.has(id);
+        return next;
+      });
+      try {
+        await api.updateModels(channel.id, { selected: [...nextSelected] });
+        await onRefresh();
+      } catch {
+        onError(t('error.save'));
+      } finally {
+        setOverrides((prev) => {
+          const next = { ...prev };
+          for (const id of touched) delete next[id];
+          return next;
+        });
+      }
+    },
+    [channel.id, onRefresh, onError, t],
+  );
+
+  const toggle = useCallback(
+    (id: string, selected: boolean) => {
+      const next = new Set(effectiveRef.current.filter((m) => m.selected).map((m) => m.id));
+      if (selected) next.add(id);
+      else next.delete(id);
+      void applySelected(next, [id]);
+    },
+    [applySelected],
+  );
 
   // 筛选生效时，全选/全不选只作用于当前可见（筛选结果）的模型，范围外勾选保持不变
   const selectAll = async () => {
-    const selected = new Set(channel.models.filter((m) => m.selected).map((m) => m.id));
+    const selected = new Set(effectiveModels.filter((m) => m.selected).map((m) => m.id));
     for (const m of visibleModels) selected.add(m.id);
-    await api.updateModels(channel.id, { selected: [...selected] });
-    await onRefresh();
+    await applySelected(selected, visibleModels.map((m) => m.id));
   };
 
   const selectNone = async () => {
     const visible = new Set(visibleModels.map((m) => m.id));
-    await api.updateModels(channel.id, {
-      selected: channel.models.filter((m) => m.selected && !visible.has(m.id)).map((m) => m.id),
-    });
-    await onRefresh();
+    await applySelected(
+      new Set(effectiveModels.filter((m) => m.selected && !visible.has(m.id)).map((m) => m.id)),
+      visibleModels.map((m) => m.id),
+    );
   };
 
   const addManual = async () => {
@@ -134,10 +244,17 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
     await onRefresh();
   };
 
-  const removeModel = async (id: string) => {
-    await api.updateModels(channel.id, { removeModels: [id] });
-    await onRefresh();
-  };
+  const removeModel = useCallback(
+    (id: string) => {
+      void (async () => {
+        await api.updateModels(channel.id, { removeModels: [id] });
+        await onRefresh();
+      })();
+    },
+    [channel.id, onRefresh],
+  );
+
+  const copyModel = useCallback((id: string) => void copyModelId(id), [copyModelId]);
 
   const running = task?.running === true;
   const catalogAt = channel.state?.catalogAt;
@@ -217,49 +334,14 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
       ) : (
         <div className="chips">
           {visibleModels.map((m) => (
-            <label
+            <ModelChip
               key={m.id}
-              className={`chip ${m.selected ? 'selected' : ''} ${m.source} ${
-                m.source === 'manual' || m.stale ? 'chip-missing' : ''
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={m.selected}
-                onChange={(e) => void toggle(m.id, e.target.checked)}
-              />
-              <span className="chip-name">{m.id}</span>
-              <button
-                type="button"
-                className="chip-copy"
-                title={t('catalog.copyModel')}
-                aria-label={t('catalog.copyModel')}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void copyModelId(m.id);
-                }}
-              >
-                <CopyIcon size={12} />
-              </button>
-              {copiedModelId === m.id && <span className="chip-copied">{t('common.copied')}</span>}
-              {m.contextHint && <span className="chip-hint">{m.contextHint}</span>}
-              {(m.source === 'manual' || m.stale) && (
-                <button
-                  type="button"
-                  className="chip-x"
-                  title={t('catalog.removeModel')}
-                  aria-label={t('catalog.removeModel')}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void removeModel(m.id);
-                  }}
-                >
-                  ×
-                </button>
-              )}
-            </label>
+              m={m}
+              copied={copiedModelId === m.id}
+              onToggle={toggle}
+              onCopy={copyModel}
+              onRemove={removeModel}
+            />
           ))}
         </div>
       )}
