@@ -12,8 +12,7 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY web/package.json web/
 # 全量安装（devDependencies 是构建必需：typescript/vite/vitest）
-RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    if [ -n "$NPM_REGISTRY" ]; then pnpm config set registry "$NPM_REGISTRY"; fi && \
+RUN if [ -n "$NPM_REGISTRY" ]; then pnpm config set registry "$NPM_REGISTRY"; fi && \
     pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json ./
 COPY server ./server
@@ -31,8 +30,7 @@ WORKDIR /app
 RUN apk add --no-cache su-exec && corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 # 运行期只装 server 生产依赖（express/zod）；web 的 react 等前端依赖不进运行镜像
-RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    if [ -n "$NPM_REGISTRY" ]; then pnpm config set registry "$NPM_REGISTRY"; fi && \
+RUN if [ -n "$NPM_REGISTRY" ]; then pnpm config set registry "$NPM_REGISTRY"; fi && \
     pnpm install --prod --frozen-lockfile --filter api-check && pnpm store prune
 # 构建产物：server 编译输出（dist/，不含测试代码）+ 前端静态资源（web/dist）
 COPY --from=build /app/server/dist ./dist
