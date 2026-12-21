@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ChannelSummary } from '../types';
 import EmptyState from './EmptyState';
 import { formatAgo } from '../shared';
-import { ArchiveIcon, GripIcon, TrashIcon } from './icons';
+import { GripIcon, TrashIcon } from './icons';
 
 interface Props {
   channels: ChannelSummary[] | null;
@@ -162,7 +162,21 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
                     <span className="row-sub mono">{c.baseUrl}</span>
                   </td>
                   <td>
-                    <span className={`status-pill ${c.deprecated ? 'deprecated' : c.enabled ? 'on' : 'off'}`}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={c.enabled && !c.deprecated}
+                      className={`switch${c.enabled && !c.deprecated ? ' on' : ''}`}
+                      title={c.deprecated ? t('channel.undeprecate') : t('channel.deprecate')}
+                      aria-label={c.deprecated ? t('channel.statusDeprecated') : t('channel.statusOn')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleDeprecated(c);
+                      }}
+                    >
+                      <span className="switch-knob" />
+                    </button>
+                    <span className={`switch-label${c.enabled && !c.deprecated ? '' : ' deprecated'}`}>
                       {c.deprecated
                         ? t('channel.statusDeprecated')
                         : c.enabled ? t('channel.statusOn') : t('channel.statusOff')}
@@ -190,18 +204,6 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
                   </td>
                   <td className="cell-muted">{formatAgo(c.lastTestAt, t)}</td>
                   <td className="col-ops">
-                    <button
-                      type="button"
-                      className={`icon-btn${c.deprecated ? ' active' : ''}`}
-                      title={c.deprecated ? t('channel.undeprecate') : t('channel.deprecate')}
-                      aria-label={c.deprecated ? t('channel.undeprecate') : t('channel.deprecate')}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleDeprecated(c);
-                      }}
-                    >
-                      <ArchiveIcon />
-                    </button>
                     <button
                       type="button"
                       className="icon-btn danger"

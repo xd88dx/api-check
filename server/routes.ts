@@ -538,7 +538,10 @@ export function createRouter(store: Store, password = ''): Router {
     if (body.name !== undefined) ch.name = body.name;
     if (body.baseUrl !== undefined) ch.baseUrl = body.baseUrl;
     if (body.insecure !== undefined) ch.insecure = body.insecure;
-    if (body.enabled !== undefined) ch.enabled = body.enabled;
+    if (body.enabled !== undefined) {
+      ch.enabled = body.enabled;
+      if (body.enabled) ch.deprecated = false;
+    }
     if (body.deprecated !== undefined) {
       ch.deprecated = body.deprecated;
       // 废弃即停用、恢复废弃即启用，状态只有一个口径
