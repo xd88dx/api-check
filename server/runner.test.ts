@@ -59,6 +59,20 @@ async function setupChannel(mock: MockUpstream, modelIds: string[], concurrency 
 }
 
 describe('runTest', () => {
+  it('keyScope 默认仅第一把启用的密钥，all 才测全部', async () => {
+    const m = await start((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(okBody());
+    });
+    const { store, channelId } = await setupChannel(m, ['m1', 'm2']);
+    acquireTask(channelId, 'test', 0);
+    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 3000 });
+    expect(m.requests).toHaveLength(2); // 2 模型 × 1 把密钥
+    acquireTask(channelId, 'test', 0);
+    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 3000, keyScope: 'all' });
+    expect(m.requests).toHaveLength(2 + 4);
+  });
+
   it('D1 按密钥并行：同密钥启动间隔 ≥ intervalMs，不同密钥不互相等待', async () => {
     const arrivals: Array<{ at: number; auth: string }> = [];
     const m = await start((req, res) => {
@@ -69,7 +83,7 @@ describe('runTest', () => {
     const { store, channelId } = await setupChannel(m, ['m1', 'm2']);
     acquireTask(channelId, 'test', 0);
     const t0 = Date.now();
-    await runTest(store, channelId, { intervalMs: 250, timeoutMs: 3000 });
+    await runTest(store, channelId, { intervalMs: 250, timeoutMs: 3000, keyScope: 'all' });
     const elapsed = Date.now() - t0;
     expect(arrivals).toHaveLength(4);
     // 同一密钥相邻启动间隔 ≥ intervalMs（10ms 计时容差）
@@ -119,7 +133,7 @@ describe('runTest', () => {
     });
     const { store, channelId } = await setupChannel(m, ['m1', 'm2', 'm3']);
     acquireTask(channelId, 'test', 0);
-    const runP = runTest(store, channelId, { intervalMs: 60, timeoutMs: 3000 });
+    const runP = runTest(store, channelId, { intervalMs: 60, timeoutMs: 3000, keyScope: 'all' });
     // 两密钥并行：约 100ms 完成第一行、第二行在飞；此时中断应保留已完成格、清队列
     await new Promise((r) => setTimeout(r, 150));
     expect(stopTask(channelId)).toBe(true);
@@ -147,7 +161,7 @@ describe('runTest', () => {
     const { store, channelId } = await setupChannel(m, ['m1']);
     acquireTask(channelId, 'test', 0);
     const t0 = Date.now();
-    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 1500 });
+    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 1500, keyScope: 'all' });
     const elapsed = Date.now() - t0;
     const cell = store.getState().channels['c1']!.results!['m1']!['k1']!;
     expect(cell.cls).toBe('timeout');
@@ -169,7 +183,7 @@ describe('runTest', () => {
     });
     const { store, channelId } = await setupChannel(m, ['m1']);
     acquireTask(channelId, 'test', 0);
-    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 1000 });
+    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 1000, keyScope: 'all' });
     const cell = store.getState().channels['c1']!.results!['m1']!['k1']!;
     expect(cell.cls).toBe('ok');
     expect(cell.latencyMs).toBeGreaterThan(1000);
@@ -196,7 +210,7 @@ describe('runTest', () => {
     });
     const { store, channelId, keyIds } = await setupChannel(m, ['m-ok', 'm-429', 'm-auth']);
     acquireTask(channelId, 'test', 0);
-    await runTest(store, channelId, { intervalMs: 10, timeoutMs: 3000 });
+    await runTest(store, channelId, { intervalMs: 10, timeoutMs: 3000, keyScope: 'all' });
     const results = store.getState().channels['c1']!.results!;
     expect(results['m-ok']![keyIds[0]]!.cls).toBe('ok');
     expect(results['m-429']![keyIds[0]]!.cls).toBe('rate_limited');
@@ -216,7 +230,7 @@ describe('runTest', () => {
     const { store, channelId } = await setupChannel(m, []);
     delete store.getState().channels['c1']!.probe;
     acquireTask(channelId, 'test', 0);
-    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 2000 });
+    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 2000, keyScope: 'all' });
     const task = getTask(channelId)!;
     expect(task.running).toBe(false);
     expect(task.error).toBe('probe_first');
@@ -239,7 +253,7 @@ describe('runTest', () => {
     };
     store.getState().channels['c1']!.probe = probe;
     acquireTask(channelId, 'test', 0);
-    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 2000 });
+    await runTest(store, channelId, { intervalMs: 0, timeoutMs: 2000, keyScope: 'all' });
     const task = getTask(channelId)!;
     expect(task.running).toBe(false);
     expect(task.error).toBeUndefined();
@@ -258,7 +272,7 @@ describe('runTest', () => {
     });
     const { store, channelId } = await setupChannel(m, ['m1', 'm2']);
     acquireTask(channelId, 'test', 0);
-    const runP = runTest(store, channelId, { intervalMs: 10, timeoutMs: 800 });
+    const runP = runTest(store, channelId, { intervalMs: 10, timeoutMs: 800, keyScope: 'all' });
     await new Promise((r) => setTimeout(r, 100));
     expect(acquireTask(channelId, 'probe', 4)).toBeNull();
     expect(acquireTask(channelId, 'catalog', 1)).toBeNull();
@@ -332,7 +346,7 @@ describe('M7 失败重试语义（I1–I3，取代 §12.1 连通率）', () => {
     });
     const { store, channelId, keyIds } = await setupChannel(m, ['m-ok', 'm-429']);
     acquireTask(channelId, 'test', 0);
-    await runTest(store, channelId, { intervalMs: 5, timeoutMs: 3000, repeat: 3 });
+    await runTest(store, channelId, { intervalMs: 5, timeoutMs: 3000, repeat: 3, keyScope: 'all' });
     // m-ok 2 密钥各 1 次；m-429 每格首发+2 轮续跑=3 次 ×2 密钥 → 共 8 请求
     expect(m.requests).toHaveLength(8);
     const results = store.getState().channels['c1']!.results!;
@@ -442,7 +456,7 @@ describe('M7 失败重试语义（I1–I3，取代 §12.1 连通率）', () => {
     });
     const { store, channelId, keyIds } = await setupChannel(m, ['m1']);
     acquireTask(channelId, 'test', 0);
-    await runTest(store, channelId, { intervalMs: 5, timeoutMs: 3000, repeat: 1 });
+    await runTest(store, channelId, { intervalMs: 5, timeoutMs: 3000, repeat: 1, keyScope: 'all' });
     const cell = store.getState().channels['c1']!.results!['m1']![keyIds[0]]!;
     expect(cell.repeats).toHaveLength(1);
     expect(cell.cls).toBe('ok');

@@ -20,6 +20,7 @@ export interface RunTestOpts {
   timeoutMs?: number; // 默认取 config.testDefaults
   repeat?: number; // M7：失败重试次数（总尝试上限）1–10，默认取 config.testDefaults.repeat
   skipFreshMinutes?: number; // 跳过该分钟数内已 ok 的格子（不发请求）
+  keyScope?: 'first' | 'all'; // first=只测第一把启用的密钥（默认省请求），all=全部启用的密钥
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -63,10 +64,11 @@ export async function runTest(store: Store, channelId: string, opts: RunTestOpts
       : ch.models.filter((m) => m.selected)
     );
     const enabledKeys = ch.keys.filter((k) => k.enabled);
-    const keys = (opts.keyIds && opts.keyIds.length > 0
+    const scopedKeys = (opts.keyIds && opts.keyIds.length > 0
       ? enabledKeys.filter((k) => opts.keyIds!.includes(k.id))
       : enabledKeys
     );
+    const keys = opts.keyScope === 'all' ? scopedKeys : scopedKeys.slice(0, 1);
 
     // 主协议 = 探测 ok 的第一个；无 ok 但目录非空时兜底 openai（分组限模型源上探测必 503）
     const probe = store.getState().channels[channelId]?.probe;

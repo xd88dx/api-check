@@ -221,6 +221,7 @@ export const api = {
       timeoutMs?: number;
       repeat?: number;
       skipFreshMinutes?: number;
+      keyScope?: 'first' | 'all';
     } = {},
   ): Promise<{ task: TaskState }> {
     return request(`/channels/${enc(id)}/test`, {

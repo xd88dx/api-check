@@ -35,7 +35,8 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
   const [diffOpen, setDiffOpen] = useState(false);
   const [repeat, setRepeat] = useState(String(defaultRepeat));
   const [intervalMs, setIntervalMs] = useState(String(defaultIntervalMs));
-  const [skipFresh, setSkipFresh] = useState(false);
+  const [validityMinutes, setValidityMinutes] = useState(0);
+  const [multiKey, setMultiKey] = useState(false);
   const [renderCap, setRenderCap] = useState(RENDER_CAP);
   const editedRef = useRef(false);
 
@@ -73,7 +74,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
       setIntervalMs(String(iv));
       editedRef.current = false;
       const { task: tsk } = await api.startTest(channel.id, {
-        repeat: r, intervalMs: iv, ...(skipFresh ? { skipFreshMinutes: 60 } : {}),
+        repeat: r, intervalMs: iv, keyScope: multiKey ? 'all' : 'first', ...(validityMinutes > 0 ? { skipFreshMinutes: validityMinutes } : {}),
       });
       controls.onTaskStarted(tsk);
     } catch (err) {
@@ -254,14 +255,30 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
           />
           <span className="matrix-repeat-hint">{t('matrix.intervalHint')}</span>
         </label>
-        <label className="matrix-check">
+        <label className="matrix-repeat">
+          <span>{t('matrix.validity')}</span>
+          <select
+            value={validityMinutes}
+            onChange={(e) => setValidityMinutes(Number(e.target.value))}
+            disabled={running}
+          >
+            <option value={0}>{t('matrix.validityOff')}</option>
+            <option value={30}>{t('matrix.validity30m')}</option>
+            <option value={60}>{t('matrix.validity1h')}</option>
+            <option value={180}>{t('matrix.validity3h')}</option>
+            <option value={360}>{t('matrix.validity6h')}</option>
+            <option value={720}>{t('matrix.validity12h')}</option>
+          </select>
+          <span className="matrix-repeat-hint">{t('matrix.validityHint')}</span>
+        </label>
+        <label className="matrix-repeat">
+          <span>{t('matrix.multiKey')}</span>
           <input
             type="checkbox"
-            checked={skipFresh}
-            onChange={(e) => setSkipFresh(e.target.checked)}
+            checked={multiKey}
+            onChange={(e) => setMultiKey(e.target.checked)}
             disabled={running}
           />
-          <span>{t('matrix.skipFresh')}</span>
         </label>
       </div>
 

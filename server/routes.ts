@@ -135,6 +135,7 @@ const testStartSchema = z.object({
   timeoutMs: z.number().int().min(1000).max(600000).optional(),
   repeat: z.number().int().min(1).max(10).optional(),
   skipFreshMinutes: z.number().int().min(0).max(10080).optional(),
+  keyScope: z.enum(['first', 'all']).optional(),
 });
 
 const probeStartSchema = z.object({

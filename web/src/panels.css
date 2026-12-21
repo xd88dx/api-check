@@ -207,46 +207,25 @@
 
 .matrix-controls {
   display: flex;
-  align-items: flex-start;
-  gap: var(--sp-5, 20px);
+  align-items: center;
+  gap: var(--sp-3) var(--sp-4);
   flex-wrap: wrap;
   margin-bottom: var(--sp-3);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-s);
-  padding: var(--sp-3) var(--sp-4);
 }
 .matrix-repeat {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.matrix-repeat input[type='number'] { width: 128px; }
-.matrix-repeat-hint { font-weight: 400; color: var(--muted); font-size: 12px; }
-.matrix-check {
   display: inline-flex;
   align-items: center;
+  line-height: 1;
   gap: var(--sp-2);
   font-size: 13px;
   font-weight: 600;
-  cursor: pointer;
-  /* 与输入框同高并对齐输入行（label 高 + gap） */
-  height: 36px;
-  margin-top: 23px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface, var(--card, transparent));
-  user-select: none;
+  white-space: nowrap;
 }
-.matrix-check:has(input:checked) {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accent-soft, transparent);
-}
-
+.matrix-repeat input[type='number'] { width: 84px; }
+.matrix-repeat select { width: auto; }
+.matrix-repeat input[type='checkbox'] { margin: 0; flex: none; }
+.matrix-repeat > span { display: inline-flex; align-items: center; }
+.matrix-repeat-hint { font-weight: 400; color: var(--muted); font-size: 12px; }
 
 .matrix-diff {
   background: var(--bg);
