@@ -10,6 +10,8 @@ export interface ChannelKey {
   key: string; // 明文，只存在于 config 文件与内存
   enabled: boolean;
   concurrency: number; // 默认 1
+  /** 自适应限速学习到的间隔（撞 429 后拉长），跨重启保留 */
+  learnedIntervalMs?: number;
   createdAt: string;
 }
 

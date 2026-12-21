@@ -12,6 +12,8 @@ export interface RawResponse {
   body: string; // 截断至 maxBodyBytes
   timedOut: boolean;
   aborted?: boolean;
+  /** 仅透出限速相关响应头（retry-after），供 429 暂停续跑 */
+  headers?: Record<string, string>;
 }
 
 export interface RequestOptions {
@@ -136,6 +138,8 @@ function singleRequest(
           timeout: Math.max(1, timeoutMs),
         },
         (res) => {
+          const retryAfter = res.headers['retry-after'];
+          const respHeaders = retryAfter ? { 'retry-after': String(retryAfter) } : undefined;
           const chunks: Buffer[] = [];
           let received = 0;
           res.on('data', (chunk: Buffer) => {
@@ -150,6 +154,7 @@ function singleRequest(
                 body: Buffer.concat(chunks).toString('utf8'),
                 timedOut: false,
                 location: res.headers.location,
+                headers: respHeaders,
               });
               req.destroy();
             }
@@ -160,6 +165,7 @@ function singleRequest(
               body: Buffer.concat(chunks).toString('utf8'),
               timedOut: false,
               location: res.headers.location,
+              headers: respHeaders,
             });
           });
           res.on('error', () => {

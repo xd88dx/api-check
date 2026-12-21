@@ -138,6 +138,7 @@ const en: Dict = {
   'matrix.retryAllFail': 'All {{n}} attempts failed',
   'matrix.interval': 'Interval (ms)',
   'matrix.intervalHint': '(min. start interval per key, ≥0)',
+  'matrix.skipFresh': 'Skip cells passed within 1 hour',
   'matrix.keyCol': 'Key {{label}}',
   'matrix.cls.ok': 'OK',
   'matrix.cls.unsupported': 'Endpoint not found',

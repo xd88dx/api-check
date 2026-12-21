@@ -220,6 +220,7 @@ export const api = {
       intervalMs?: number;
       timeoutMs?: number;
       repeat?: number;
+      skipFreshMinutes?: number;
     } = {},
   ): Promise<{ task: TaskState }> {
     return request(`/channels/${enc(id)}/test`, {

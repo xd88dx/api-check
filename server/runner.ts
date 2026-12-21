@@ -9,7 +9,8 @@ import { classify, snippet } from './classify.js';
 import { buildMatrixRequest, pickMainProtocol } from './probe.js';
 import type { Store, CellResult, RepeatDetail } from './store.js';
 import { clampRepeat } from './store.js';
-import { finishTask, getTask, persistSnapshotThrottled, taskSignal } from './tasks.js';
+import { finishTask, gateForKey, getTask, persistSnapshotThrottled, taskSignal } from './tasks.js';
+import { parseRetryAfterMs, type RateGate } from './ratelimit.js';
 import { logger } from './logger.js';
 
 export interface RunTestOpts {
@@ -18,6 +19,7 @@ export interface RunTestOpts {
   intervalMs?: number; // 默认取 config.testDefaults
   timeoutMs?: number; // 默认取 config.testDefaults
   repeat?: number; // M7：失败重试次数（总尝试上限）1–10，默认取 config.testDefaults.repeat
+  skipFreshMinutes?: number; // 跳过该分钟数内已 ok 的格子（不发请求）
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -33,42 +35,6 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       { once: true },
     );
   });
-}
-
-/**
- * 单密钥请求启动节流：同一密钥相邻两次请求启动至少间隔 intervalMs。
- * 并发 worker 共享一个 pacer 排队取号，等待不占 worker 的执行槽位之外的时间——
- * 响应慢时多个请求仍可重叠在飞，只是启动时刻被摊开。
- */
-class KeyPacer {
-  private nextStart = 0;
-  private lastSent = 0;
-  private chain: Promise<void> = Promise.resolve();
-
-  constructor(private readonly intervalMs: number, private readonly signal?: AbortSignal) {}
-
-  /** 请求实际发出（冷连接握手完成、数据刷到 socket）时记录，供间隔校正 */
-  noteSent(): void {
-    this.lastSent = Date.now();
-  }
-
-  async waitTurn(): Promise<void> {
-    if (this.intervalMs <= 0) return;
-    let wait = 0;
-    const turn = this.chain.then(() => {
-      const now = Date.now();
-      wait = Math.max(0, this.nextStart - now);
-      this.nextStart = Math.max(now, this.nextStart) + this.intervalMs;
-    });
-    this.chain = turn.catch(() => {});
-    await turn;
-    if (wait > 0) await sleep(wait, this.signal);
-    // 冷连接时首请求实际发出比预定启动晚（握手耗时），服务端看到的间隔会缩水；
-    // 按实际发出时刻再校正一次，保证服务端侧间隔也 ≥ intervalMs。
-    const earliest = this.lastSent ? this.lastSent + this.intervalMs : 0;
-    const remain = earliest - Date.now();
-    if (remain > 0) await sleep(remain, this.signal);
-  }
 }
 
 /** M7 §14：主字段 = 最后一次尝试。成功（ok/rate_limited）即停 → 成功那次必为最后一次；
@@ -132,8 +98,34 @@ export async function runTest(store: Store, channelId: string, opts: RunTestOpts
       model: (typeof models)[number],
       key: (typeof keys)[number],
       index: number,
-      pacer: KeyPacer,
+      gate: RateGate,
     ): Promise<void> => {
+      const writeCell = (detail: RepeatDetail) => {
+        if (!st.channels[channelId].results![model.id]) st.channels[channelId].results![model.id] = {};
+        st.channels[channelId].results![model.id][key.id] = summarizeCell([detail]);
+        task.completed = (task.completed ?? 0) + 1;
+        persistSoon();
+      };
+      // 跳过近期已 ok 的格子：不发请求，保留原结果
+      const existing = st.channels[channelId].results![model.id]?.[key.id];
+      if (opts.skipFreshMinutes && existing?.cls === 'ok'
+          && Date.now() - Date.parse(existing.at) < opts.skipFreshMinutes * 60000) {
+        task.completed = (task.completed ?? 0) + 1;
+        persistSoon();
+        return;
+      }
+      // 复用探测结果：主协议探测（非 gemini 列表探测）用的模型+第一个启用密钥，
+      // 请求与矩阵格子等价且在 10 分钟内，直接填格不重发
+      const probeHit = proto !== 'gemini' ? probe?.[proto] : undefined;
+      if (probeHit?.cls === 'ok' && probeHit.model === model.id
+          && key.id === enabledKeys[0]?.id
+          && Date.now() - Date.parse(probeHit.at) < 10 * 60000) {
+        writeCell({
+          cls: probeHit.cls, latencyMs: probeHit.latencyMs,
+          httpStatus: probeHit.httpStatus, rawSnippet: probeHit.rawSnippet, at: probeHit.at,
+        });
+        return;
+      }
       // M7 §14：失败重试语义——先发 1 次，cls ∈ {ok, rate_limited} 即定案；
       // 其余 cls 自动重试，最多共 repeat 次尝试（N=1 等价旧版单次），中途成功即停
       const repeats: RepeatDetail[] = [];
@@ -157,6 +149,8 @@ export async function runTest(store: Store, channelId: string, opts: RunTestOpts
       }
       for (let n = 0; n < repeat; n++) {
         if (task.stopped) break;
+        // 429 暂停续跑：等窗口恢复后重发本格，最多 2 轮；不占 repeat 名额
+        for (let rlRound = 0; ; rlRound++) {
 
         const cellRef = { modelId: model.id, keyId: key.id, index };
         task.current = cellRef;
@@ -177,8 +171,8 @@ export async function runTest(store: Store, channelId: string, opts: RunTestOpts
             signal: taskSignal(channelId),
             // 同一密钥请求启动节流（含格与格之间、重试请求之间）：
             // 在拿到全局并发槽位后等待，排队不会把启动时刻挤到一起
-            beforeSend: () => pacer.waitTurn(),
-            onSent: () => pacer.noteSent(),
+            beforeSend: gate.beforeSend,
+            onSent: gate.onSent,
           });
           const latency = Date.now() - startedAt;
           const detail: RepeatDetail = {
@@ -188,11 +182,20 @@ export async function runTest(store: Store, channelId: string, opts: RunTestOpts
             rawSnippet: snippet(res.body, [key.key]),
             at: new Date().toISOString(),
           };
+          gate.noteResult(res.status, res.headers);
+          if (detail.cls === 'rate_limited' && rlRound < 2 && !task.stopped) {
+            const waitMs = parseRetryAfterMs(res.headers) ?? gate.effectiveIntervalMs();
+            await sleep(Math.max(waitMs, 1000), taskSignal(channelId));
+            if (!task.stopped) continue; // 窗口恢复后重发，不记为一次尝试
+          }
           repeats.push(detail);
-          if (detail.cls === 'ok' || detail.cls === 'rate_limited') break; // 成功即停
+          break;
         } finally {
           task.currents = (task.currents ?? []).filter((c) => c !== cellRef);
         }
+        }
+        const lastDetail = repeats[repeats.length - 1];
+        if (lastDetail && (lastDetail.cls === 'ok' || lastDetail.cls === 'rate_limited')) break;
       }
       if (repeats.length === 0) return; // stop 发生在本格开始前
 
@@ -207,14 +210,14 @@ export async function runTest(store: Store, channelId: string, opts: RunTestOpts
     // 不同密钥完全并行。index 仍按行优先编号，与旧版一致。
     await Promise.all(
       keys.flatMap((key, keyIdx) => {
-        const pacer = new KeyPacer(intervalMs, taskSignal(channelId));
+        const gate = gateForKey(store, channelId, ch.baseUrl, key, intervalMs, taskSignal(channelId));
         const workers = Math.max(1, Math.min(16, Math.floor(key.concurrency) || 1, models.length));
         let cursor = 0;
         return Array.from({ length: workers }, async () => {
           while (!task.stopped) {
             const modelIdx = cursor++;
             if (modelIdx >= models.length) return;
-            await runCell(models[modelIdx]!, key, modelIdx * keys.length + keyIdx, pacer);
+            await runCell(models[modelIdx]!, key, modelIdx * keys.length + keyIdx, gate);
           }
         });
       }),

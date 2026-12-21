@@ -148,7 +148,7 @@ describe('probeAll 多候选换模型（坏模型/拥堵适配）', () => {
       }
     });
     const r = await probeAll({
-      baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000, model: ['bad-model', 'good-model'],
+      baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000, model: ['bad-model', 'good-model'], allowCandidateSwitch: true,
     });
     expect(r.openai.cls).toBe('ok');
     expect(r.openai.httpStatus).toBe(200);
@@ -164,7 +164,7 @@ describe('probeAll 多候选换模型（坏模型/拥堵适配）', () => {
     });
     const t0 = Date.now();
     const r = await probeAll({
-      baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 800, model: ['hang-model', 'good-model'],
+      baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 800, model: ['hang-model', 'good-model'], allowCandidateSwitch: true,
     });
     const elapsed = Date.now() - t0;
     expect(r.openai.cls).toBe('ok');
@@ -178,7 +178,7 @@ describe('probeAll 多候选换模型（坏模型/拥堵适配）', () => {
       res.end('MOCK_UPSTREAM_ALL_FAILED');
     });
     const r = await probeAll({
-      baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000, model: ['m1', 'm2', 'm3'],
+      baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000, model: ['m1', 'm2', 'm3'], allowCandidateSwitch: true,
     });
     expect(r.openai.cls).toBe('error');
     expect(r.openai.model).toBe('m3');
@@ -199,8 +199,8 @@ describe('probeAll 多候选换模型（坏模型/拥堵适配）', () => {
   });
 });
 
-describe('probeAll 四协议并行', () => {
-  it('每协议 300ms 延迟时总耗时≈单协议而非四倍', async () => {
+describe('probeAll 四协议串行（限流友好）', () => {
+  it('每协议 300ms 延迟时串行总耗时≈四倍，不突发', async () => {
     const m = await start((_req, res) => {
       setTimeout(() => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -211,7 +211,7 @@ describe('probeAll 四协议并行', () => {
     const r = await probeAll({ baseUrl: `${m.baseUrl}/v1`, apiKey: KEY, timeoutMs: 3000 });
     const elapsed = Date.now() - t0;
     expect(Object.keys(r).sort()).toEqual(['anthropic', 'gemini', 'openai', 'responses']);
-    expect(elapsed).toBeLessThan(800); // 串行需 ≥1200ms
+    expect(elapsed).toBeGreaterThanOrEqual(1100); // 串行四协议
   });
 });
 

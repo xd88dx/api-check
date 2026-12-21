@@ -35,6 +35,7 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
   const [diffOpen, setDiffOpen] = useState(false);
   const [repeat, setRepeat] = useState(String(defaultRepeat));
   const [intervalMs, setIntervalMs] = useState(String(defaultIntervalMs));
+  const [skipFresh, setSkipFresh] = useState(false);
   const [renderCap, setRenderCap] = useState(RENDER_CAP);
   const editedRef = useRef(false);
 
@@ -71,7 +72,9 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
       setRepeat(String(r));
       setIntervalMs(String(iv));
       editedRef.current = false;
-      const { task: tsk } = await api.startTest(channel.id, { repeat: r, intervalMs: iv });
+      const { task: tsk } = await api.startTest(channel.id, {
+        repeat: r, intervalMs: iv, ...(skipFresh ? { skipFreshMinutes: 60 } : {}),
+      });
       controls.onTaskStarted(tsk);
     } catch (err) {
       if (err instanceof ApiError && err.body.error === 'channel_disabled') {
@@ -250,6 +253,15 @@ export default function MatrixPanel({ channel, defaultRepeat, defaultIntervalMs,
             disabled={running}
           />
           <span className="matrix-repeat-hint">{t('matrix.intervalHint')}</span>
+        </label>
+        <label className="matrix-repeat">
+          <input
+            type="checkbox"
+            checked={skipFresh}
+            onChange={(e) => setSkipFresh(e.target.checked)}
+            disabled={running}
+          />
+          <span>{t('matrix.skipFresh')}</span>
         </label>
       </div>
 

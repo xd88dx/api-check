@@ -2,6 +2,7 @@
 // URL 归一化：去掉尾部 / ；「去尾 /v1」只剥结尾的 /v1（大小写敏感、仅一次）。
 // OpenAI/Responses 不剥 /v1；Anthropic/Gemini 剥。
 import { request } from './httpclient.js';
+import type { RateGate } from './ratelimit.js';
 import { classify, snippet } from './classify.js';
 import type { ProbeResult } from './store.js';
 
@@ -107,6 +108,7 @@ interface ProbeOpts {
   timeoutMs?: number;
   model?: string;
   signal?: AbortSignal;
+  gate?: RateGate;
 }
 
 async function probeOne(proto: Protocol, opts: ProbeOpts): Promise<ProbeResult> {
@@ -122,7 +124,10 @@ async function probeOne(proto: Protocol, opts: ProbeOpts): Promise<ProbeResult> 
     insecure,
     maxBodyBytes: 256 * 1024,
     signal: opts.signal,
+    beforeSend: opts.gate?.beforeSend,
+    onSent: opts.gate?.onSent,
   });
+  opts.gate?.noteResult(res.status, res.headers);
   const latency = Date.now() - startedAt;
   return {
     url: spec.displayUrl,
@@ -143,6 +148,9 @@ export interface ProbeAllOpts {
   timeoutMs?: number;
   model?: string | string[]; // 目录非空时传候选模型（string 单候选或 string[] 最多取前 3 个），否则用占位模型
   signal?: AbortSignal;
+  gate?: RateGate;
+  /** 候选切换会多发请求（占限流额度），默认关；仅显式开启时 timeout/5xx 换候选 */
+  allowCandidateSwitch?: boolean;
 }
 
 async function probeProtocol(
@@ -151,8 +159,10 @@ async function probeProtocol(
   candidates: string[],
   perTimeout: number,
 ): Promise<ProbeResult> {
+  // 默认只测第一个候选：换候选 = 多发请求，对限流上游是副作用
+  const list = opts.allowCandidateSwitch ? candidates : candidates.slice(0, 1);
   let last: ProbeResult | null = null;
-  for (const model of candidates) {
+  for (const model of list) {
     try {
       last = await probeOne(proto, { ...opts, model, timeoutMs: perTimeout });
     } catch {
@@ -169,10 +179,10 @@ async function probeProtocol(
     if (!shouldSwitchCandidate(last)) break; // 非 timeout/error → 定案
   }
   // 全部候选失败：cls 取最后一个候选结果，rawSnippet 前缀注明
-  if (last && shouldSwitchCandidate(last) && candidates.length > 1) {
+  if (last && shouldSwitchCandidate(last) && list.length > 1) {
     last = {
       ...last,
-      rawSnippet: `candidates:${candidates.join(',')} all failed\n${last.rawSnippet}`,
+      rawSnippet: `candidates:${list.join(',')} all failed\n${last.rawSnippet}`,
     };
   }
   return last!;
@@ -188,15 +198,13 @@ export async function probeAll(opts: ProbeAllOpts): Promise<Record<string, Probe
   const perTimeout = candidates.length > 1
     ? Math.min(opts.timeoutMs ?? 60000, CANDIDATE_TIMEOUT_CAP_MS)
     : (opts.timeoutMs ?? 60000);
-  // 四协议互不依赖，并行探测（候选模型在协议内仍串行换）；总耗时≈最慢协议，
-  // 不再是四协议之和。结果按固定协议顺序组装，展示顺序不变。
-  const settled = await Promise.all(
-    PROTOCOLS.map((proto) => probeProtocol(proto, opts, candidates, perTimeout)),
-  );
+  // 四协议串行探测并共用限速门：并行 4 连发对每分钟限额型上游必然撞 429，
+  // 串行只推迟、不多发。结果按固定协议顺序组装。
   const result: Record<string, ProbeResult> = {};
-  PROTOCOLS.forEach((proto, i) => {
-    result[proto] = settled[i]!;
-  });
+  for (const proto of PROTOCOLS) {
+    if (opts.signal?.aborted) break;
+    result[proto] = await probeProtocol(proto, opts, candidates, perTimeout);
+  }
   return result;
 }
 

@@ -3,6 +3,7 @@
 // 失败/空目录明确报错并保留现有目录，绝不清空。
 import { URL } from 'node:url';
 import { request } from './httpclient.js';
+import type { RateGate } from './ratelimit.js';
 import { classify } from './classify.js';
 import { firstOkProtocol, buildProbeUrl, type Protocol } from './probe.js';
 import type { ProbeResult, ChannelModel } from './store.js';
@@ -45,6 +46,7 @@ interface FetchOpts {
   insecure?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
+  gate?: RateGate;
 }
 
 const CATALOG_MAX_MODELS = 10000;
@@ -64,7 +66,8 @@ function sanitizeModels(models: CatalogModel[]): CatalogModel[] {
 async function fetchOpenAI(urlStr: string, opts: FetchOpts): Promise<CatalogFetchResult> {
   const url = new URL(urlStr);
   const headers: Record<string, string> = { Authorization: `Bearer ${opts.apiKey}` };
-  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal });
+  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal, beforeSend: opts.gate?.beforeSend, onSent: opts.gate?.onSent });
+  opts.gate?.noteResult(res.status, res.headers);
   const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['data'] });
   if (cls !== 'ok') {
     return { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
@@ -93,7 +96,8 @@ async function fetchAnthropic(urlStr: string, opts: FetchOpts): Promise<CatalogF
     const url = new URL(urlStr);
     url.searchParams.set('limit', '1000');
     if (afterId) url.searchParams.set('after_id', afterId);
-    const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal });
+    const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal, beforeSend: opts.gate?.beforeSend, onSent: opts.gate?.onSent });
+  opts.gate?.noteResult(res.status, res.headers);
     const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['data'] });
     if (cls !== 'ok') {
       return all.length
@@ -126,7 +130,8 @@ async function fetchGemini(urlStr: string, opts: FetchOpts): Promise<CatalogFetc
     url.searchParams.set('pageSize', '1000');
     if (pageToken) url.searchParams.set('pageToken', pageToken);
     url.searchParams.set('key', opts.apiKey);
-    const res = await request({ url, method: 'GET', headers: {}, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal });
+    const res = await request({ url, method: 'GET', headers: {}, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal, beforeSend: opts.gate?.beforeSend, onSent: opts.gate?.onSent });
+  opts.gate?.noteResult(res.status, res.headers);
     const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['models'] });
     if (cls !== 'ok') {
       return all.length
@@ -168,6 +173,7 @@ interface CatalogOpts {
   timeoutMs?: number;
   probe?: Record<string, ProbeResult>;
   signal?: AbortSignal;
+  gate?: RateGate;
 }
 
 /** 决定用哪个协议拉目录：优先探测 ok 的协议（openai → anthropic → gemini 顺序；responses 归入 openai 处理） */
@@ -196,6 +202,8 @@ export async function fetchCatalog(opts: CatalogOpts): Promise<CatalogFetchResul
     const result = await FETCHERS[proto](buildCatalogUrl(opts.baseUrl, proto), opts);
     if (result.ok) return result;
     first ??= result;
+    // 429 是限流不是协议不支持：换协议再发只会继续撞限流，立即停
+    if (result.error?.startsWith('rate_limited')) break;
   }
   return first!;
 }

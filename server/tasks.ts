@@ -4,6 +4,31 @@ import type { Store, TaskSnapshot } from './store.js';
 import { probeAll } from './probe.js';
 import { fetchCatalog, mergeCatalog } from './catalog.js';
 import { logger } from './logger.js';
+import { rateGateFor, type RateGate } from './ratelimit.js';
+
+/** 为渠道某密钥建共享限速门：自适应间隔播种自密钥 learnedIntervalMs，变化时落盘回密钥 */
+export function gateForKey(
+  store: Store,
+  channelId: string,
+  baseUrl: string,
+  key: { id: string; key: string; learnedIntervalMs?: number },
+  baseIntervalMs: number,
+  signal?: AbortSignal,
+): RateGate {
+  return rateGateFor(baseUrl, key.key, {
+    baseIntervalMs,
+    signal,
+    seedMs: key.learnedIntervalMs,
+    onAdapt: (ms) => {
+      const ch = store.getConfig().channels.find((c) => c.id === channelId);
+      const k = ch?.keys.find((x) => x.id === key.id);
+      if (k && k.learnedIntervalMs !== ms) {
+        k.learnedIntervalMs = ms;
+        void store.saveConfig().catch(() => {});
+      }
+    },
+  });
+}
 
 export type TaskType = 'probe' | 'catalog' | 'test';
 
@@ -154,6 +179,8 @@ export async function runProbe(store: Store, channelId: string, opts?: { model?:
       insecure: ch.insecure,
       timeoutMs: store.getConfig().testDefaults.timeoutMs,
       signal: taskSignal(channelId),
+      gate: gateForKey(store, channelId, ch.baseUrl, key,
+        store.getConfig().testDefaults.intervalMs, taskSignal(channelId)),
       ...probeOpts,
     });
     if (task.stopped) { await finishTask(store, channelId, undefined, task); return; }
@@ -193,6 +220,8 @@ export async function runCatalog(store: Store, channelId: string): Promise<void>
       timeoutMs: store.getConfig().testDefaults.timeoutMs,
       probe,
       signal: taskSignal(channelId),
+      gate: gateForKey(store, channelId, ch.baseUrl, key,
+        store.getConfig().testDefaults.intervalMs, taskSignal(channelId)),
     });
     if (task.stopped) { await finishTask(store, channelId, undefined, task); return; }
     if (!result.ok) {

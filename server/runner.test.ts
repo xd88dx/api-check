@@ -184,7 +184,7 @@ describe('runTest', () => {
         /* ignore */
       }
       if (model === 'm-429') {
-        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0' });
         res.end('{"error":{"message":"MOCK_RATE_LIMITED"}}');
       } else if (model === 'm-auth') {
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -206,7 +206,7 @@ describe('runTest', () => {
       Object.values(results[id]!).some((c) => c.cls === 'ok' || c.cls === 'rate_limited'),
     );
     expect(keep).toEqual(['m-ok', 'm-429']);
-  });
+  }, 30000);
 
   it('全部协议非 ok 且目录为空 → 拒绝启动，报 probe_first', async () => {
     const m = await start((_req, res) => {
@@ -294,7 +294,7 @@ describe('M5 探测可指定模型（G5）', () => {
     expect(probeState.openai.model).toBe('user-model');
   });
 
-  it('留空 → 目录非空时按目录候选循环（现状回归不回退）', async () => {
+  it('留空 → 目录非空时只测首候选，不换候选多发请求', async () => {
     const m = await start((_req, res, body) => {
       let model = '';
       try { model = (JSON.parse(body) as { model: string }).model; } catch { /* ignore */ }
@@ -310,20 +310,20 @@ describe('M5 探测可指定模型（G5）', () => {
     acquireTask(channelId, 'probe', 4);
     await runProbe(store, channelId);
     const chatReqs = m.requests.filter((q) => q.url.endsWith('/chat/completions'));
-    expect(chatReqs.length).toBeGreaterThanOrEqual(2);
+    expect(chatReqs).toHaveLength(1);
     const probeState = store.getState().channels['c1']!.probe!;
-    expect(probeState.openai.cls).toBe('ok');
-    expect(probeState.openai.model).toBe('cat-model-2');
+    expect(probeState.openai.cls).toBe('error');
+    expect(probeState.openai.model).toBe('cat-model');
   });
 });
 
 describe('M7 失败重试语义（I1–I3，取代 §12.1 连通率）', () => {
-  it('I2 成功不停手：首次 ok 仅 1 次请求；首次 429 定案 rate_limited 不重试', async () => {
+  it('I2 首次 ok 仅 1 次请求；429 暂停续跑至多 2 轮后定案 rate_limited', async () => {
     const m = await start((_req, res, body) => {
       let model = '';
       try { model = (JSON.parse(body) as { model: string }).model; } catch { /* ignore */ }
       if (model === 'm-429') {
-        res.writeHead(429, { 'Content-Type': 'application/json' });
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0' });
         res.end('{}');
       } else {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -333,8 +333,8 @@ describe('M7 失败重试语义（I1–I3，取代 §12.1 连通率）', () => {
     const { store, channelId, keyIds } = await setupChannel(m, ['m-ok', 'm-429']);
     acquireTask(channelId, 'test', 0);
     await runTest(store, channelId, { intervalMs: 5, timeoutMs: 3000, repeat: 3 });
-    // 2 模型 × 2 密钥，每格首次即成功 → 共 4 请求（不再乘 N）
-    expect(m.requests).toHaveLength(4);
+    // m-ok 2 密钥各 1 次；m-429 每格首发+2 轮续跑=3 次 ×2 密钥 → 共 8 请求
+    expect(m.requests).toHaveLength(8);
     const results = store.getState().channels['c1']!.results!;
     for (const keyId of keyIds) {
       const okCell = results['m-ok']![keyId]!;
@@ -344,7 +344,7 @@ describe('M7 失败重试语义（I1–I3，取代 §12.1 连通率）', () => {
       expect(limitedCell.cls).toBe('rate_limited');
       expect(limitedCell.repeats).toHaveLength(1);
     }
-  });
+  }, 30000);
 
   it('I1 N=3：首两次 503 第三次 200 → 最终 ok，延迟=成功那次真实值，重试 2 次后成功', async () => {
     let n = 0;

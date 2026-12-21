@@ -134,6 +134,7 @@ const zh = {
   'matrix.retryAllFail': '重试 {{n}} 次均失败',
   'matrix.interval': '间隔 (ms)',
   'matrix.intervalHint': '（同一密钥请求启动间隔，≥0）',
+  'matrix.skipFresh': '跳过 1 小时内已通过的格子',
   'matrix.keyCol': '密钥 {{label}}',
   'matrix.cls.ok': '可用',
   'matrix.cls.unsupported': '端点不存在',
