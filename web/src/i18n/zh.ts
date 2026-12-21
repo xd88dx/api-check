@@ -176,8 +176,6 @@ const zh = {
   'backup.exportConfirm': '备份文件包含全部渠道密钥明文，请按密钥文件保管。确定导出？',
   'backup.importTooLarge': '备份文件过大（上限 10MB）',
   'channel.notFound': '该渠道不存在或已被删除',
-  'channel.moveUp': '上移',
-  'channel.moveDown': '下移',
   'error.channelDisabled': '渠道已停用，请先启用再执行',
   'error.taskStopFailed': '停止任务失败，请重试',
   'login.network': '网络错误，请检查连接后重试',

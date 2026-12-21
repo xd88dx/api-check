@@ -181,8 +181,6 @@ const en: Dict = {
   'backup.exportConfirm': 'The backup file contains all channel keys in plaintext. Store it like a secret. Export anyway?',
   'backup.importTooLarge': 'Backup file is too large (10MB limit)',
   'channel.notFound': 'This channel does not exist or was deleted',
-  'channel.moveUp': 'Move up',
-  'channel.moveDown': 'Move down',
   'error.channelDisabled': 'Channel is disabled. Enable it first.',
   'error.taskStopFailed': 'Failed to stop the task. Please retry.',
   'login.network': 'Network error. Check your connection and retry.',

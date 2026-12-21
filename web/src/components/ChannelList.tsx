@@ -48,16 +48,6 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
     onReorder(ids);
   };
 
-  const move = (id: string, delta: number) => {
-    if (!channels) return;
-    const ids = channels.map((c) => c.id);
-    const from = ids.indexOf(id);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= ids.length) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, id);
-    onReorder(ids);
-  };
 
   return (
     <main className="content">
@@ -119,7 +109,7 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
               </tr>
             </thead>
             <tbody>
-              {channels.map((c, idx) => (
+              {channels.map((c) => (
                 <tr
                   key={c.id}
                   className={`${dragId === c.id ? 'dragging' : ''} ${
@@ -197,32 +187,6 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
                   </td>
                   <td className="cell-muted">{formatAgo(c.lastTestAt, t)}</td>
                   <td className="col-ops">
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={t('channel.moveUp')}
-                      aria-label={t('channel.moveUp')}
-                      disabled={idx === 0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        move(c.id, -1);
-                      }}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={t('channel.moveDown')}
-                      aria-label={t('channel.moveDown')}
-                      disabled={idx === channels.length - 1}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        move(c.id, 1);
-                      }}
-                    >
-                      ↓
-                    </button>
                     <button
                       type="button"
                       className="icon-btn danger"
