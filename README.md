@@ -4,6 +4,8 @@
 
 纯测试与管理面板，不含转发网关：不做请求转发、路由分组、余额记账、多用户。
 
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 技术栈
 
 - Node ≥ 20 + TypeScript（strict）+ pnpm
@@ -61,7 +63,7 @@ docker compose up -d --build
 
 | 文件 | 内容 |
 |---|---|
-| `channels-config.json` | 配置态：渠道（name/baseUrl/insecure/enabled）、密钥（label/**key 明文**/enabled/concurrency）、模型勾选集、测试默认值、Gist 配置（**含 GitHub Token 明文**） |
+| `channels-config.json` | 配置态：渠道（name/baseUrl/insecure/enabled）、密钥（label/**key 明文**/enabled/concurrency/learnedIntervalMs 自适应限速间隔）、模型勾选集、测试默认值、Gist 配置（**含 GitHub Token 明文**） |
 | `channels-state.json` | 状态态：各协议探测结果、目录拉取时间、矩阵结果（逐格分类/耗时/HTTP 状态）、任务快照 |
 | `logs/start.log` | 运行日志，5MB 轮转（保留 `.1`），目录跟随 `DATA_DIR` |
 
@@ -85,12 +87,13 @@ docker compose up -d --build
 - **端口被占用**：启动报 `EADDRINUSE` 时改用其他端口：`PORT=3199 pnpm start`（或 Windows `set PORT=3199`）。
 - **探测全部失败**：先检查 Base URL 协议形态——OpenAI 兼容地址需**已含 `/v1`**（如 `https://api.example.com/v1`），Anthropic/Gemini 地址结尾的 `/v1` 会被自动剥去再拼 `/v1/messages`、`/v1beta/models`；尾部多余 `/`、userinfo、query、fragment 会被净化。协议探测行会展示每协议实际尝试的完整 URL，对照上游文档核对。
 - **矩阵被拒**：看提示区分「先探测/拉目录」「渠道已停用」「已有任务运行中」。
+- **上游每分钟限额（如 5~10 次/分钟）**：把矩阵「间隔」设为 6000~12000ms，或保持默认让限速器撞一次 429 后自动学会放慢；测全部模型的总时长下限 = 模型数 ÷ 每分钟限额，无法绕过，可勾选跳过近期已通过的格子只测变化部分。
 - **登录后仍 401**：确认浏览器允许同站 Cookie；反代部署时确保 `Host`/协议头正确，Cookie 为 SameSite=Strict。
 
 ## 目录结构
 
 ```
-server/   后端（入口 server/index.ts，静态托管 web/dist）
+server/   后端（入口 server/index.ts，静态托管 web/dist；ratelimit.ts 为共享限速器）
 web/      前端（Vite + React + react-i18next）
 scripts/  i18n_audit.mjs 审计脚本
 data/     运行数据（gitignore，含真实 key）
