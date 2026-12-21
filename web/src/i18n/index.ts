@@ -22,6 +22,7 @@ export function detectLang(): Lang {
 }
 
 export function persistLang(lang: Lang): void {
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   try {
     localStorage.setItem(LANG_KEY, lang);
   } catch {
@@ -38,5 +39,7 @@ i18n.use(initReactI18next).init({
   fallbackLng: 'zh',
   interpolation: { escapeValue: false },
 });
+
+document.documentElement.lang = i18n.language === 'en' ? 'en' : 'zh-CN';
 
 export default i18n;

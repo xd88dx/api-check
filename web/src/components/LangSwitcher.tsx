@@ -9,10 +9,11 @@ export default function LangSwitcher() {
     persistLang(lang);
   };
   return (
-    <label className="lang-switch" aria-label={t('app.lang')}>
+    <div className="lang-switch" role="group" aria-label={t('app.lang')}>
       <button
         type="button"
         className={current === 'zh' ? 'active' : ''}
+        aria-pressed={current === 'zh'}
         onClick={() => change('zh')}
       >
         中文
@@ -20,10 +21,11 @@ export default function LangSwitcher() {
       <button
         type="button"
         className={current === 'en' ? 'active' : ''}
+        aria-pressed={current === 'en'}
         onClick={() => change('en')}
       >
         EN
       </button>
-    </label>
+    </div>
   );
 }

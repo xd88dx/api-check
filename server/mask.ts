@@ -8,13 +8,3 @@ export function mask(key: string): string {
   return `${key.slice(0, 5)}…${key.slice(-5)}`;
 }
 
-export function maskKeyInRecord<T extends Record<string, unknown>>(
-  obj: T,
-  keyField = 'key',
-): Record<string, unknown> {
-  const result: Record<string, unknown> = { ...obj };
-  if (typeof result[keyField] === 'string') {
-    result[keyField] = mask(result[keyField] as string);
-  }
-  return result;
-}

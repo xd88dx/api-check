@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ beforeEach(async () => {
   tmpDir = await mkdtemp(join(tmpdir(), 'api-check-store-'));
 });
 
-afterEach?.(async () => {
+afterEach(async () => {
   await rm(tmpDir, { recursive: true, force: true });
 });
 

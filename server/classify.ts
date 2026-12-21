@@ -43,7 +43,16 @@ export function hasOkMarker(body: string, okMarkers: string[]): boolean {
   return okMarkers.some((m) => m in parsed);
 }
 
-/** rawSnippet：上游响应原文前 300 字符，原样保存，绝不改写 */
-export function snippet(body: string): string {
-  return body.slice(0, 300);
+/**
+ * rawSnippet：上游响应前 300 字符。保存前抹掉可能被上游回显的密钥
+ * （传入的 secrets 原文、Bearer/x-api-key 形态），避免 key 扩散到 state/前端。
+ */
+export function snippet(body: string, secrets: string[] = []): string {
+  let out = body.slice(0, 300);
+  for (const secret of secrets) {
+    if (secret) out = out.split(secret).join('[redacted]');
+  }
+  return out
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]')
+    .replace(/("?(?:x-api-key|api[_-]?key)"?\s*[:=]\s*"?)[^"\s,}]+/gi, '$1[redacted]');
 }

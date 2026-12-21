@@ -2,21 +2,27 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, type ApiError } from '../api';
 import type { GistStatus } from '../types';
+import Modal from './Modal';
+import ConfirmDialog from './ConfirmDialog';
 
 interface Props {
   open: boolean;
   onClose: () => void;
+  onChanged: () => Promise<void>;
 }
 
 type Busy = 'load' | 'save' | 'push' | 'pull' | null;
 
-export default function GistModal({ open, onClose }: Props) {
+export default function GistModal({ open, onClose, onChanged }: Props) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<GistStatus | null>(null);
   const [gistId, setGistId] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState<Busy>(null);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
+  const [pendingPull, setPendingPull] = useState(false);
+
+  const dirty = token !== '' || (status !== null && gistId !== status.gistId);
 
   const load = useCallback(async () => {
     setBusy('load');
@@ -25,68 +31,78 @@ export default function GistModal({ open, onClose }: Props) {
       setStatus(s);
       setGistId(s.gistId);
     } catch (e) {
-      setMsg(String((e as Error).message));
+      setMsg({ text: String((e as Error).message), ok: false });
     } finally {
       setBusy(null);
     }
   }, []);
 
   useEffect(() => {
-    if (open) void load();
+    if (open) {
+      setMsg(null);
+      void load();
+    } else {
+      setToken('');
+    }
   }, [open, load]);
 
-  const save = async (): Promise<void> => {
+  const close = () => {
+    setToken('');
+    setMsg(null);
+    onClose();
+  };
+
+  const save = async (): Promise<boolean> => {
     setBusy('save');
     setMsg(null);
     try {
-      await api.putGist({ token: token || undefined, gistId });
+      await api.putGist({ token: token || undefined, gistId: gistId.trim() });
       setToken('');
       await load();
-      setMsg(t('gist.saved'));
+      setMsg({ text: t('gist.saved'), ok: true });
+      return true;
     } catch (e) {
-      setMsg(String((e as ApiError).message ?? e));
+      setMsg({ text: String((e as ApiError).message ?? e), ok: false });
+      return false;
     } finally {
       setBusy(null);
     }
   };
 
   const run = async (action: 'push' | 'pull'): Promise<void> => {
+    // 输入已改但未保存时先保存，避免用服务端旧配置执行
+    if (dirty && !(await save())) return;
     setBusy(action);
     setMsg(null);
     try {
       if (action === 'push') {
         const r = await api.gistPush();
-        setMsg(`${t('gist.okPush')} ${r.gistId ?? ''}`);
+        setMsg({ text: `${t('gist.okPush')} ${r.gistId ?? ''}`, ok: true });
       } else {
         await api.gistPull();
-        setMsg(t('gist.okPull'));
+        setMsg({ text: t('gist.okPull'), ok: true });
+        await onChanged();
       }
       await load();
     } catch (e) {
-      setMsg(String((e as ApiError).message ?? e));
+      setMsg({ text: String((e as ApiError).message ?? e), ok: false });
     } finally {
       setBusy(null);
     }
   };
 
-  if (!open) return null;
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="modal gist-modal">
+    <>
+      <Modal open={open} label={t('gist.title')} onClose={busy ? undefined : close} className="gist-modal">
         <h3>{t('gist.title')}</h3>
         <p className="gist-hint">{t('gist.hint')}</p>
 
         <div className="form-row">
-          <label>{t('gist.token')}</label>
+          <label htmlFor="gist-token">{t('gist.token')}</label>
           <input
+            id="gist-token"
             type="password"
+            autoComplete="off"
             value={token}
             placeholder={
               status?.tokenMasked
@@ -97,8 +113,9 @@ export default function GistModal({ open, onClose }: Props) {
           />
         </div>
         <div className="form-row">
-          <label>{t('gist.gistId')}</label>
+          <label htmlFor="gist-id">{t('gist.gistId')}</label>
           <input
+            id="gist-id"
             type="text"
             value={gistId}
             placeholder={t('gist.gistIdPlaceholder')}
@@ -107,16 +124,21 @@ export default function GistModal({ open, onClose }: Props) {
         </div>
 
         <div className="gist-status">{status?.lastResult || t('gist.never')}</div>
-        {msg && <div className="form-error">{msg}</div>}
+        {dirty && <div className="form-hint">{t('gist.unsaved')}</div>}
+        {msg && <div className={msg.ok ? 'form-success' : 'form-error'}>{msg.text}</div>}
 
         <div className="modal-actions">
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={busy !== null} onClick={close}>
             {t('common.cancel')}
           </button>
           <button type="button" disabled={busy !== null} onClick={() => void save()}>
             {t('gist.save')}
           </button>
-          <button type="button" disabled={busy !== null} onClick={() => void run('pull')}>
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => setPendingPull(true)}
+          >
             {t('gist.pull')}
           </button>
           <button
@@ -128,7 +150,16 @@ export default function GistModal({ open, onClose }: Props) {
             {t('gist.push')}
           </button>
         </div>
-      </div>
-    </div>
+      </Modal>
+      <ConfirmDialog
+        open={pendingPull}
+        title={t('gist.pullConfirm')}
+        onConfirm={async () => {
+          setPendingPull(false);
+          await run('pull');
+        }}
+        onCancel={() => setPendingPull(false)}
+      />
+    </>
   );
 }

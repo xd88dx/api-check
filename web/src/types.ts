@@ -24,7 +24,6 @@ export interface ChannelStatePublic {
   catalogAt?: string;
   lastTestAt?: string;
   results?: Record<string, Record<string, CellResult>>;
-  task?: TaskSnapshotPublic;
 }
 
 export interface RepeatDetail {
@@ -43,14 +42,6 @@ export interface CellResult {
   at: string;
   /** M7 §14：每次尝试明细（成功即停，长度 ≤ repeat）。主字段=最后一次尝试结果。 */
   repeats?: RepeatDetail[];
-}
-
-export interface TaskSnapshotPublic {
-  type: 'probe' | 'catalog' | 'test';
-  running: boolean;
-  stopped: boolean;
-  current?: { modelId: string; keyId: string; index: number };
-  total: number;
 }
 
 export interface PublicModel {
@@ -107,7 +98,6 @@ export interface TaskState {
   currents?: { modelId: string; keyId: string; index: number }[];
   error?: string;
   startedAt: string;
-  finishedAt?: string;
 }
 
 /** PUT /channels/:id/keys 的请求条目（key 留空 = 不改） */
@@ -128,10 +118,8 @@ export interface TestDefaults {
 
 /** M8：Gist 同步状态（GET /api/gist；token 只回掩码） */
 export interface GistStatus {
-  configured: boolean;
   tokenMasked: string;
   gistId: string;
-  syncedAt: number | null;
   lastResult: string;
 }
 

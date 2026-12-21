@@ -19,6 +19,21 @@ export default function ThemeToggle() {
   const { t } = useTranslation();
   const [theme, setTheme] = useState<Theme>(initialTheme);
 
+  // 无手动偏好时跟随系统深浅变化
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const onChange = (e: MediaQueryListEvent) => {
+      try {
+        if (!localStorage.getItem(THEME_KEY)) setTheme(e.matches ? 'dark' : 'light');
+      } catch {
+        setTheme(e.matches ? 'dark' : 'light');
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     const meta = document.querySelector('meta[name="theme-color"]');

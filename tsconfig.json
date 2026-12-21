@@ -3,7 +3,9 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022"],
+    "lib": [
+      "ES2022"
+    ],
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
@@ -13,8 +15,16 @@
     "resolveJsonModule": true,
     "outDir": "server/dist",
     "rootDir": "server",
-    "types": ["node", "vitest/globals"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["server/**/*.ts"],
-  "exclude": ["node_modules", "server/dist", "web"]
+  "include": [
+    "server/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "server/dist",
+    "web"
+  ]
 }

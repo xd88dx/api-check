@@ -1,36 +1,45 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { json as expressJson, Router, type Request, type Response, type NextFunction } from 'express';
 import { z, ZodError } from 'zod';
-import type { Store, Channel, ChannelKey, ChannelState, ProbeResult } from './store.js';
+import { clampTestDefaults, type Store, type Channel, type ChannelKey, type ChannelState } from './store.js';
 import { mask } from './mask.js';
-import { acquireTask, getTask, runProbe, runCatalog, stopAllTestTasks } from './tasks.js';
+import { acquireTask, anyTaskRunning, getTask, isTaskRunning, runProbe, runCatalog, stopTask } from './tasks.js';
 import { runTest } from './runner.js';
 import { pickMainProtocol } from './probe.js';
-import { pushCore, pullCore, syncCore, scheduleMutationSync, normalizeChannel } from './gistsync.js';
+import { pushCore, pullCore, syncCore, scheduleMutationSync, normalizeChannels } from './gistsync.js';
 
 // ---------- zod schemas ----------
 
 const baseUrlSchema = z
   .string()
+  .trim()
   .min(1)
-  .refine((s) => {
+  .max(500)
+  .transform((s, ctx) => {
     try {
       const u = new URL(s);
-      return u.protocol === 'http:' || u.protocol === 'https:';
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('protocol');
+      // 剥离 userinfo/query/fragment：避免凭据进入展示 URL、拼接路径错位
+      u.username = '';
+      u.password = '';
+      u.search = '';
+      u.hash = '';
+      return u.toString().replace(/\/$/, '');
     } catch {
-      return false;
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'baseUrl must be a valid http(s) URL' });
+      return z.NEVER;
     }
-  }, 'baseUrl must be a valid http(s) URL');
+  });
 
 const channelCreateSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: z.string().trim().min(1).max(100),
   baseUrl: baseUrlSchema,
   insecure: z.boolean().optional().default(false),
 });
 
 const channelUpdateSchema = z
   .object({
-    name: z.string().min(1).max(100).optional(),
+    name: z.string().trim().min(1).max(100).optional(),
     baseUrl: baseUrlSchema.optional(),
     insecure: z.boolean().optional(),
     enabled: z.boolean().optional(),
@@ -39,8 +48,8 @@ const channelUpdateSchema = z
 
 const keyEntrySchema = z.object({
   id: z.string().min(1).optional(),
-  label: z.string().min(1).max(100),
-  key: z.string().optional(), // 编辑留空 = 不改
+  label: z.string().trim().min(1).max(100),
+  key: z.string().max(500).optional(), // 编辑留空 = 不改
   enabled: z.boolean(),
   concurrency: z.number().int().min(1).max(16).optional().default(1),
 });
@@ -51,10 +60,10 @@ const keysReplaceSchema = z.object({
 
 const modelsUpdateSchema = z
   .object({
-    selected: z.array(z.string().min(1)).optional(),
-    addManual: z.array(z.string().min(1)).optional(),
-    removeManual: z.array(z.string().min(1)).optional(),
-    removeModels: z.array(z.string().min(1)).optional(),
+    selected: z.array(z.string().min(1).max(300)).max(10000).optional(),
+    addManual: z.array(z.string().trim().min(1).max(300)).max(100).optional(),
+    removeManual: z.array(z.string().min(1).max(300)).max(1000).optional(),
+    removeModels: z.array(z.string().min(1).max(300)).max(1000).optional(),
   })
   .refine(
     (v) =>
@@ -81,7 +90,7 @@ const backupChannelSchema = z.object({
       z.object({
         id: z.string().optional(),
         label: z.string().trim().min(1).max(100),
-        key: z.string().min(1),
+        key: z.string().min(1).max(500),
         enabled: z.boolean().optional(),
         concurrency: z.number().int().min(1).max(16).optional(),
         createdAt: z.string().optional(),
@@ -93,19 +102,21 @@ const backupChannelSchema = z.object({
   models: z
     .array(
       z.object({
-        id: z.string().min(1),
+        id: z.string().trim().min(1).max(300),
         selected: z.boolean().optional(),
         source: z.enum(['catalog', 'manual']).optional(),
-        contextHint: z.string().optional(),
+        contextHint: z.string().max(100).optional(),
+        stale: z.boolean().optional(),
       }),
     )
+    .max(10000)
     .optional()
     .default([]),
 });
 
 const backupSchema = z.object({
   config: z.object({
-    channels: z.array(z.unknown()),
+    channels: z.array(z.unknown()).max(1000),
     testDefaults: z
       .object({
         intervalMs: z.number().optional(),
@@ -117,8 +128,8 @@ const backupSchema = z.object({
 });
 
 const testStartSchema = z.object({
-  modelIds: z.array(z.string().min(1)).optional(),
-  keyIds: z.array(z.string().min(1)).optional(),
+  modelIds: z.array(z.string().min(1).max(300)).max(10000).optional(),
+  keyIds: z.array(z.string().min(1).max(200)).max(100).optional(),
   intervalMs: z.number().int().min(0).max(600000).optional(),
   timeoutMs: z.number().int().min(1000).max(600000).optional(),
   repeat: z.number().int().min(1).max(10).optional(),
@@ -130,32 +141,80 @@ const probeStartSchema = z.object({
 
 const gistConfigSchema = z
   .object({
-    token: z.string().optional(),
-    gistId: z.string().max(200).optional(),
+    token: z.string().trim().max(500).optional(),
+    gistId: z.string().trim().regex(/^[A-Za-z0-9_-]{0,200}$/).optional(),
   })
   .refine((v) => v.token !== undefined || v.gistId !== undefined, 'empty body');
 
-// ---------- 认证（M8 §15.1，模式照搬 web-cron：密码即凭据，无 session/token） ----------
+// ---------- 认证：HttpOnly 会话 Cookie（前端不持有密码）+ x-auth 头（API 客户端） ----------
 
-/** PANEL_PASSWORD 非空时拦截 /api/*（/api/login 放行）；密码即凭据，比对请求头 x-auth */
+const SESSION_COOKIE = 'api-check-session';
+const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
+
+function sha256(s: string): Buffer {
+  return createHash('sha256').update(s).digest();
+}
+
+/** 常数时间比对（先哈希，长度不泄露） */
+function secretEquals(given: string, expected: string): boolean {
+  return timingSafeEqual(sha256(given), sha256(expected));
+}
+
+function sessionToken(password: string, expiresAt: number): string {
+  const sig = createHmac('sha256', password).update(String(expiresAt)).digest('base64url');
+  return `${expiresAt}.${sig}`;
+}
+
+function validSession(password: string, cookieHeader: string | undefined): boolean {
+  if (!cookieHeader) return false;
+  const match = new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`).exec(cookieHeader);
+  if (!match) return false;
+  const [expStr, sig] = decodeURIComponent(match[1]).split('.');
+  const expiresAt = Number(expStr);
+  if (!Number.isFinite(expiresAt) || expiresAt < Date.now() || !sig) return false;
+  return secretEquals(sig, createHmac('sha256', password).update(String(expiresAt)).digest('base64url'));
+}
+
+/** PANEL_PASSWORD 非空时拦截 /api/*（login/logout 放行） */
 export function authGuard(password: string) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!password) {
       next();
       return;
     }
-    if (req.path === '/login') {
+    if (req.path === '/login' || req.path === '/logout') {
       next();
       return;
     }
-    const given = Buffer.from(String(req.headers['x-auth'] ?? ''));
-    const expected = Buffer.from(password);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      res.status(401).json({ error: 'unauthorized' });
+    if (secretEquals(String(req.headers['x-auth'] ?? ''), password)) {
+      next();
       return;
     }
-    next();
+    if (validSession(password, req.headers.cookie)) {
+      // Cookie 鉴权的写请求要求自定义头，防 CSRF（SameSite=Strict 之外再加一层）
+      if (req.method !== 'GET' && req.headers['x-api-check'] !== '1') {
+        res.status(403).json({ error: 'csrf_check_failed' });
+        return;
+      }
+      next();
+      return;
+    }
+    res.status(401).json({ error: 'unauthorized' });
   };
+}
+
+// 登录限速：同 IP 5 分钟内最多 10 次失败
+const loginFailures = new Map<string, number[]>();
+function loginRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const list = (loginFailures.get(ip) ?? []).filter((t) => now - t < 5 * 60000);
+  loginFailures.set(ip, list);
+  return list.length >= 10;
+}
+function recordLoginFailure(ip: string): void {
+  const list = loginFailures.get(ip) ?? [];
+  list.push(Date.now());
+  loginFailures.set(ip, list);
 }
 
 // ---------- helpers ----------
@@ -197,7 +256,18 @@ function toPublicChannel(ch: Channel) {
 function toChannelSummary(store: Store, ch: Channel) {
   const st = store.getState().channels[ch.id];
   const probeValues = st?.probe ? Object.values(st.probe) : [];
-  const cells = st?.results ? Object.values(st.results).flatMap((row) => Object.values(row)) : [];
+  // 结果计数只算当前已勾选模型 × 已启用密钥，历史格（已删/已取消）不污染可用率
+  const selectedIds = new Set(ch.models.filter((m) => m.selected).map((m) => m.id));
+  const enabledKeyIds = new Set(ch.keys.filter((k) => k.enabled).map((k) => k.id));
+  const cells = st?.results
+    ? Object.entries(st.results)
+        .filter(([modelId]) => selectedIds.has(modelId))
+        .flatMap(([, row]) =>
+          Object.entries(row)
+            .filter(([keyId]) => enabledKeyIds.has(keyId))
+            .map(([, cell]) => cell),
+        )
+    : [];
   return {
     id: ch.id,
     name: ch.name,
@@ -226,18 +296,31 @@ function findChannel(store: Store, id: string): Channel {
 
 /** 导出负载：渠道信息 + 勾选模型清单 + 最近矩阵结果摘要；不含任何 key 字段（连掩码/id 也不出） */
 export function buildExportPayload(ch: Channel, st?: ChannelState) {
-  const labelById = new Map(ch.keys.map((k) => [k.id, k.label]));
+  const selectedIds = new Set(ch.models.filter((m) => m.selected).map((m) => m.id));
+  const enabledKeys = ch.keys.filter((k) => k.enabled);
+  const labelCounts = new Map<string, number>();
+  const labelById = new Map(
+    enabledKeys.map((k) => {
+      const n = (labelCounts.get(k.label) ?? 0) + 1;
+      labelCounts.set(k.label, n);
+      return [k.id, n === 1 ? k.label : `${k.label} (${n})`] as const;
+    }),
+  );
   const results = st?.results
     ? Object.fromEntries(
-        Object.entries(st.results).map(([modelId, row]) => [
-          modelId,
-          Object.fromEntries(
-            Object.entries(row).map(([keyId, cell]) => [
-              labelById.get(keyId) ?? keyId,
-              { cls: cell.cls, latencyMs: cell.latencyMs, httpStatus: cell.httpStatus, at: cell.at },
-            ]),
-          ),
-        ]),
+        Object.entries(st.results)
+          .filter(([modelId]) => selectedIds.has(modelId))
+          .map(([modelId, row]) => [
+            modelId,
+            Object.fromEntries(
+              Object.entries(row)
+                .filter(([keyId]) => labelById.has(keyId))
+                .map(([keyId, cell]) => [
+                  labelById.get(keyId)!,
+                  { cls: cell.cls, latencyMs: cell.latencyMs, httpStatus: cell.httpStatus, at: cell.at },
+                ]),
+            ),
+          ]),
       )
     : null;
   return {
@@ -266,17 +349,11 @@ export function buildExportPayload(ch: Channel, st?: ChannelState) {
 function channelStatePublic(store: Store, id: string) {
   const st = store.getState().channels[id];
   if (!st) return {};
-  const probe: Record<string, ProbeResult> | undefined = st.probe
-    ? Object.fromEntries(
-        Object.entries(st.probe).map(([k, v]) => [k, { ...v, rawSnippet: v.rawSnippet }]),
-      )
-    : undefined;
   return {
-    probe,
+    probe: st.probe,
     catalogAt: st.catalogAt,
     lastTestAt: st.lastTestAt,
     results: st.results,
-    task: st.task,
   };
 }
 
@@ -290,10 +367,19 @@ function replaceKeys(ch: Channel, entries: z.infer<typeof keyEntrySchema>[]): Ch
   const now = new Date().toISOString();
   const result: ChannelKey[] = [];
   const seen = new Set<string>();
+  const seenLabels = new Set<string>();
   for (const e of entries) {
+    const labelKey = e.label.toLowerCase();
+    if (seenLabels.has(labelKey)) {
+      throw new HttpError(400, `duplicate key label "${e.label}"`);
+    }
+    seenLabels.add(labelKey);
     if (e.id) {
       const existing = ch.keys.find((k) => k.id === e.id);
       if (existing) {
+        if (seen.has(existing.id)) {
+          throw new HttpError(400, `duplicate key id "${e.id}"`);
+        }
         seen.add(existing.id);
         // 提交掩码形态 key（含前端掩码回填污染）→ 视为未修改，保留原 key
         const keepKey = !e.key || isMaskShaped(e.key, existing.key);
@@ -344,16 +430,37 @@ export function createRouter(store: Store, password = ''): Router {
   r.use(expressJson({ limit: '5mb' }));
   r.use(authGuard(password));
 
-  // 登录：校验密码 → {ok:true}；密码即凭据，不发 session/token
+  // 登录：校验密码 → 下发 HttpOnly 会话 Cookie，前端不保存密码
   r.post('/login', (req, res) => {
+    const ip = req.ip ?? 'unknown';
+    if (password && loginRateLimited(ip)) {
+      res.status(429).json({ error: 'too_many_attempts' });
+      return;
+    }
     const body = (req.body ?? {}) as { password?: string };
-    const given = Buffer.from(String(body.password ?? ''));
-    const expected = Buffer.from(password);
-    if (given.length === expected.length && timingSafeEqual(given, expected)) {
+    if (!password || secretEquals(String(body.password ?? ''), password)) {
+      loginFailures.delete(ip);
+      if (password) {
+        const expiresAt = Date.now() + SESSION_TTL_MS;
+        res.setHeader(
+          'Set-Cookie',
+          `${SESSION_COOKIE}=${encodeURIComponent(sessionToken(password, expiresAt))}; ` +
+            `HttpOnly; SameSite=Strict; Path=/api; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+        );
+      }
       res.json({ ok: true });
       return;
     }
+    recordLoginFailure(ip);
     res.status(401).json({ error: 'unauthorized' });
+  });
+
+  r.post('/logout', (_req, res) => {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0`,
+    );
+    res.json({ ok: true });
   });
 
   // 渠道列表摘要（计数/状态概览；全量数据走详情接口；附测试默认值与鉴权状态）
@@ -377,7 +484,7 @@ export function createRouter(store: Store, password = ''): Router {
   });
 
   // 新建渠道
-  r.post('/channels', (req, res) => {
+  r.post('/channels', async (req, res) => {
     const body = channelCreateSchema.parse(req.body);
     const now = new Date().toISOString();
     const ch: Channel = {
@@ -390,14 +497,17 @@ export function createRouter(store: Store, password = ''): Router {
       keys: [],
       models: [],
     };
+    if (store.getConfig().channels.length >= 1000) {
+      throw new HttpError(400, 'channel_limit_reached');
+    }
     store.getConfig().channels.push(ch);
-    void store.saveConfig();
+    await store.saveConfig();
     scheduleMutationSync(store);
     res.status(201).json({ channel: toPublicChannel(ch) });
   });
 
   // 拖动排序:按 ids 重排;未列出或重复的渠道按原顺序补到末尾
-  r.put('/channels/order', (req, res) => {
+  r.put('/channels/order', async (req, res) => {
     const { ids } = channelOrderSchema.parse(req.body);
     const cfg = store.getConfig();
     const byId = new Map(cfg.channels.map((c) => [c.id, c]));
@@ -412,46 +522,48 @@ export function createRouter(store: Store, password = ''): Router {
       if (byId.has(ch.id)) next.push(ch);
     }
     cfg.channels = next;
-    void store.saveConfig();
+    await store.saveConfig();
+    scheduleMutationSync(store);
     res.json({ ok: true, ids: next.map((c) => c.id) });
   });
 
   // 更新渠道
-  r.put('/channels/:id', (req, res) => {
+  r.put('/channels/:id', async (req, res) => {
     const ch = findChannel(store, req.params.id);
     const body = channelUpdateSchema.parse(req.body);
     if (body.name !== undefined) ch.name = body.name;
     if (body.baseUrl !== undefined) ch.baseUrl = body.baseUrl;
     if (body.insecure !== undefined) ch.insecure = body.insecure;
     if (body.enabled !== undefined) ch.enabled = body.enabled;
-    void store.saveConfig();
+    await store.saveConfig();
     scheduleMutationSync(store);
     res.json({ channel: toPublicChannel(ch) });
   });
 
   // 删除渠道
-  r.delete('/channels/:id', (req, res) => {
+  r.delete('/channels/:id', async (req, res) => {
     const ch = findChannel(store, req.params.id);
+    if (isTaskRunning(ch.id)) throw new HttpError(409, 'task_already_running');
     const cfg = store.getConfig();
     cfg.channels = cfg.channels.filter((c) => c.id !== ch.id);
     delete store.getState().channels[ch.id];
-    void store.saveConfig();
-    void store.saveState();
+    await store.saveConfig();
+    await store.saveState();
     scheduleMutationSync(store);
     res.json({ ok: true });
   });
 
   // 整表替换密钥
-  r.put('/channels/:id/keys', (req, res) => {
+  r.put('/channels/:id/keys', async (req, res) => {
     const ch = findChannel(store, req.params.id);
     const body = keysReplaceSchema.parse(req.body);
     ch.keys = replaceKeys(ch, body.keys);
-    void store.saveConfig();
+    await store.saveConfig();
     scheduleMutationSync(store);
     res.json({ channel: toPublicChannel(ch) });
   });
 
-  // M6 §13.2：单 key 明文（全站唯一明文出口，仅本地工具用途；不加缓存头）
+  // 单 key 明文出口（另一明文出口是备份导出；两者均 no-store 且受面板鉴权保护）
   r.get('/channels/:id/keys/:keyId/plaintext', (req, res) => {
     const ch = findChannel(store, req.params.id);
     const k = ch.keys.find((x) => x.id === req.params.keyId);
@@ -461,13 +573,14 @@ export function createRouter(store: Store, password = ''): Router {
   });
 
   // 勾选集与手动添加模型
-  r.put('/channels/:id/models', (req, res) => {
+  r.put('/channels/:id/models', async (req, res) => {
     const ch = findChannel(store, req.params.id);
     const body = modelsUpdateSchema.parse(req.body);
     if (body.addManual) {
       const existing = new Set(ch.models.map((m) => m.id));
       for (const id of body.addManual) {
         if (!existing.has(id)) {
+          existing.add(id);
           ch.models.push({ id, selected: true, source: 'manual' });
         }
       }
@@ -486,7 +599,7 @@ export function createRouter(store: Store, password = ''): Router {
         m.selected = set.has(m.id);
       }
     }
-    void store.saveConfig();
+    await store.saveConfig();
     scheduleMutationSync(store);
     res.json({ channel: toPublicChannel(ch) });
   });
@@ -496,6 +609,7 @@ export function createRouter(store: Store, password = ''): Router {
   // 四协议探测（后台任务；body.model 可选：指定时四协议全部用该模型，不走目录候选循环）
   r.post('/channels/:id/probe', (req, res) => {
     const ch = findChannel(store, req.params.id);
+    if (!ch.enabled) throw new HttpError(409, 'channel_disabled');
     const body = probeStartSchema.parse(req.body ?? {});
     const task = acquireTask(ch.id, 'probe', 4);
     if (!task) throw new HttpError(409, 'task_already_running');
@@ -506,6 +620,7 @@ export function createRouter(store: Store, password = ''): Router {
   // 拉取模型目录（后台任务）
   r.post('/channels/:id/catalog', (req, res) => {
     const ch = findChannel(store, req.params.id);
+    if (!ch.enabled) throw new HttpError(409, 'channel_disabled');
     const task = acquireTask(ch.id, 'catalog', 1);
     if (!task) throw new HttpError(409, 'task_already_running');
     void runCatalog(store, ch.id);
@@ -554,39 +669,39 @@ export function createRouter(store: Store, password = ''): Router {
   // ---- M3：矩阵测试 ----
 
   // 启动矩阵（后台任务；body.repeat / body.intervalMs 显式给出时持久化至 testDefaults）
-  r.post('/channels/:id/test', (req, res) => {
+  r.post('/channels/:id/test', async (req, res) => {
     const ch = findChannel(store, req.params.id);
+    if (!ch.enabled) throw new HttpError(409, 'channel_disabled');
     const body = testStartSchema.parse(req.body ?? {});
     // 主协议 = 探测 ok 的第一个；无 ok 但目录非空时兜底 openai
     if (!pickMainProtocol(store.getState().channels[ch.id]?.probe, ch.models.length > 0)) {
       throw new HttpError(409, 'probe_first');
     }
+    // 显式给出的 repeat/intervalMs 持久化至 testDefaults（落盘后再占用任务位）
+    if (body.repeat !== undefined || body.intervalMs !== undefined) {
+      const td = store.getConfig().testDefaults;
+      if (body.repeat !== undefined) td.repeat = body.repeat;
+      if (body.intervalMs !== undefined) td.intervalMs = body.intervalMs;
+      await store.saveConfig();
+      scheduleMutationSync(store);
+    }
     const task = acquireTask(ch.id, 'test', 0);
     if (!task) throw new HttpError(409, 'task_already_running');
-    // M6 §13.5：显式给出的 intervalMs 持久化至 testDefaults（与 repeat 同模式）
-    if (body.repeat !== undefined) {
-      store.getConfig().testDefaults.repeat = body.repeat;
-      void store.saveConfig();
-    }
-    if (body.intervalMs !== undefined) {
-      store.getConfig().testDefaults.intervalMs = body.intervalMs;
-      void store.saveConfig();
-    }
-    scheduleMutationSync(store);
     void runTest(store, ch.id, body);
     res.status(202).json({ task });
   });
 
-  // 中断矩阵：当前请求允许完成、队列清空、stopped:true 落盘
-  r.post('/test/stop', (_req, res) => {
-    const n = stopAllTestTasks();
-    res.json({ ok: true, stopped: n });
+  // 停止指定渠道的运行中任务（探测/目录/矩阵）：abort 在飞请求、队列清空
+  r.post('/channels/:id/task/stop', (req, res) => {
+    const ch = findChannel(store, req.params.id);
+    res.json({ ok: true, stopped: stopTask(ch.id) });
   });
 
   // ---- M8：Gist 同步（配置态全量，上传前加密；三方对比决策在 gistsync.ts） ----
 
   // 配置状态：token 只回掩码，gist_id / 最近同步结果回原文
   r.get('/gist', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const g = store.getConfig().gist!;
     res.json({
       configured: Boolean(g.token && g.gistId),
@@ -598,7 +713,7 @@ export function createRouter(store: Store, password = ''): Router {
   });
 
   // 保存 token/gist_id；token 留空或掩码形态 = 不改（与 key 编辑同防线）；gist_id 变更时基线作废
-  r.put('/gist', (req, res) => {
+  r.put('/gist', async (req, res) => {
     const body = gistConfigSchema.parse(req.body);
     const g = store.getConfig().gist!;
     const nextToken = (body.token ?? '').trim();
@@ -610,7 +725,7 @@ export function createRouter(store: Store, password = ''): Router {
       g.gistId = nextGistId;
       g.baselineHash = '';
     }
-    void store.saveConfig();
+    await store.saveConfig();
     res.json({ ok: true });
   });
 
@@ -626,6 +741,7 @@ export function createRouter(store: Store, password = ''): Router {
 
   // 拉取：Gist 配置态覆盖本地（state 保留）
   r.post('/gist/pull', async (_req, res) => {
+    if (anyTaskRunning()) throw new HttpError(409, 'task_already_running');
     try {
       const out = await pullCore(store, '手动拉取');
       res.json({ ok: true, action: out.action, channels: out.channels ?? 0 });
@@ -636,6 +752,7 @@ export function createRouter(store: Store, password = ''): Router {
 
   // 三方对比同步：本地/Gist/基线 → 自动推送/拉取/冲突跳过
   r.post('/gist/sync', async (_req, res) => {
+    if (anyTaskRunning()) throw new HttpError(409, 'task_already_running');
     try {
       const out = await syncCore(store, '手动同步');
       res.json({ ok: true, action: out.action, ...(out.detail ? { detail: out.detail } : {}) });
@@ -647,6 +764,7 @@ export function createRouter(store: Store, password = ''): Router {
   // ---- M4：导出（渠道信息 + 勾选模型清单 + 最近矩阵结果摘要；不含任何 key 字段） ----
   // ---- 备份:导出配置态全量(含 key 明文，本地明文备份；Gist 侧为密文);导入覆盖本地配置 ----
   r.get('/backup/export', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const cfg = store.getConfig();
     res.json({
       app: 'api-check',
@@ -656,9 +774,10 @@ export function createRouter(store: Store, password = ''): Router {
     });
   });
 
-  r.post('/backup/import', (req, res) => {
+  r.post('/backup/import', async (req, res) => {
+    if (anyTaskRunning()) throw new HttpError(409, 'task_already_running');
     const body = backupSchema.parse(req.body);
-    const imported: Channel[] = [];
+    const valid: unknown[] = [];
     let skipped = 0;
     for (const raw of body.config.channels) {
       const parsed = backupChannelSchema.safeParse(raw);
@@ -666,27 +785,37 @@ export function createRouter(store: Store, password = ''): Router {
         skipped += 1;
         continue;
       }
-      imported.push(normalizeChannel(parsed.data as Record<string, unknown>) as unknown as Channel);
+      valid.push(parsed.data);
     }
+    const imported = normalizeChannels(valid) as unknown as Channel[];
     if (imported.length === 0) throw new HttpError(400, '备份中没有可用渠道');
     const cfg = store.getConfig();
     cfg.channels = imported;
-    const td = body.config.testDefaults;
-    if (td) {
-      const num = (v: number | undefined, d: number) => (Number.isFinite(v) ? Number(v) : d);
-      cfg.testDefaults = {
-        intervalMs: num(td.intervalMs, cfg.testDefaults.intervalMs),
-        timeoutMs: num(td.timeoutMs, cfg.testDefaults.timeoutMs),
-        repeat: num(td.repeat, cfg.testDefaults.repeat),
-      };
+    if (body.config.testDefaults) {
+      cfg.testDefaults = clampTestDefaults({
+        ...cfg.testDefaults,
+        ...body.config.testDefaults,
+      });
     }
-    void store.saveConfig();
+    // 状态只保留导入后仍存在的渠道；Gist 基线作废，待人工推送/拉取裁决，
+    // 避免自动同步按旧基线把导入结果推走或拉回覆盖
+    const importedIds = new Set(imported.map((c) => c.id));
+    const state = store.getState();
+    for (const id of Object.keys(state.channels)) {
+      if (!importedIds.has(id)) delete state.channels[id];
+    }
+    if (cfg.gist?.token && cfg.gist?.gistId) {
+      cfg.gist = { ...cfg.gist, baselineHash: '', lastResult: '本地已导入备份，待手动推送或拉取' };
+    }
+    await store.saveConfig();
+    await store.saveState();
     res.json({ ok: true, imported: imported.length, skipped });
   });
 
   r.get('/channels/:id/export', (req, res) => {
     const ch = findChannel(store, req.params.id);
     const payload = buildExportPayload(ch, store.getState().channels[ch.id]);
+    res.setHeader('Cache-Control', 'no-store');
     const encoded = encodeURIComponent(`api-check-export-${new Date().toISOString().slice(0, 10)}.json`);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader(
@@ -694,6 +823,10 @@ export function createRouter(store: Store, password = ''): Router {
       `attachment; filename="api-check-export.json"; filename*=UTF-8''${encoded}`,
     );
     res.send(JSON.stringify(payload, null, 2));
+  });
+
+  r.use((_req, res) => {
+    res.status(404).json({ error: 'not_found' });
   });
 
   return r;
@@ -705,8 +838,21 @@ export function errorHandler(
   err: unknown,
   _req: Request,
   res: Response,
-  _next: NextFunction,
+  next: NextFunction,
 ): void {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  const e = err as { type?: string; status?: number };
+  if (e?.type === 'entity.too.large') {
+    res.status(413).json({ error: 'payload_too_large' });
+    return;
+  }
+  if (err instanceof SyntaxError || e?.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'invalid_json' });
+    return;
+  }
   if (err instanceof ZodError) {
     res.status(400).json({
       error: 'validation_failed',

@@ -9,3 +9,6 @@ data/
 *.log
 README.md
 docs/
+.env
+.env.*
+!.env.example

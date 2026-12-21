@@ -30,6 +30,19 @@ export interface TaskState {
 }
 
 const tasks = new Map<string, TaskState>(); // channelId -> task (memory only)
+const aborters = new Map<string, AbortController>(); // channelId -> 当前任务的取消控制器
+
+export function taskSignal(channelId: string): AbortSignal | undefined {
+  return aborters.get(channelId)?.signal;
+}
+
+export function anyTaskRunning(): boolean {
+  return [...tasks.values()].some((t) => t.running);
+}
+
+export function isTaskRunning(channelId: string): boolean {
+  return tasks.get(channelId)?.running === true;
+}
 
 export function getTask(channelId: string): TaskState | undefined {
   return tasks.get(channelId);
@@ -48,17 +61,24 @@ export function acquireTask(channelId: string, type: TaskType, total: number): T
     startedAt: new Date().toISOString(),
   };
   tasks.set(channelId, task);
+  aborters.set(channelId, new AbortController());
   return task;
 }
 
-/** POST /api/test/stop：中断所有运行中的矩阵任务（当前请求允许完成，队列清空） */
-export function stopAllTestTasks(): number {
+/** 停止指定渠道的运行中任务（任意类型）：标记 stopped 并 abort 在飞请求 */
+export function stopTask(channelId: string): boolean {
+  const task = tasks.get(channelId);
+  if (!task?.running) return false;
+  task.stopped = true;
+  aborters.get(channelId)?.abort();
+  return true;
+}
+
+/** 关机时停止全部任务 */
+export function stopAllTasks(): number {
   let n = 0;
-  for (const task of tasks.values()) {
-    if (task.type === 'test' && task.running) {
-      task.stopped = true;
-      n++;
-    }
+  for (const [channelId, task] of tasks) {
+    if (task.running && stopTask(channelId)) n++;
   }
   return n;
 }
@@ -78,15 +98,35 @@ export async function persistSnapshot(store: Store, channelId: string, task: Tas
   await store.saveState();
 }
 
-/** 结束任务并落盘快照（error 时记录错误） */
-export async function finishTask(store: Store, channelId: string, error?: string): Promise<void> {
+const lastPersistAt = new Map<string, number>();
+
+/** 节流落盘：矩阵逐格调用时至多每秒写一次 state，避免全量写放大 */
+export function persistSnapshotThrottled(store: Store, channelId: string, task: TaskState): void {
+  const now = Date.now();
+  if (now - (lastPersistAt.get(channelId) ?? 0) < 1000) return;
+  lastPersistAt.set(channelId, now);
+  void persistSnapshot(store, channelId, task).catch(() => {});
+}
+
+/**
+ * 结束任务并落盘快照。expected 为启动时的任务对象：身份不一致说明该任务
+ * 已被新任务取代，旧任务的收尾不得误杀新任务。
+ */
+export async function finishTask(
+  store: Store,
+  channelId: string,
+  error?: string,
+  expected?: TaskState,
+): Promise<void> {
   const task = tasks.get(channelId);
   if (!task) return;
+  if (expected && task !== expected) return;
   task.running = false;
   task.currents = [];
   if (error) task.error = error;
   task.finishedAt = new Date().toISOString();
-  await persistSnapshot(store, channelId, task);
+  lastPersistAt.delete(channelId);
+  await persistSnapshot(store, channelId, task).catch(() => {});
 }
 
 /** 启动探测任务（取第一个启用的 key；无 key 报错）。指定 model 时四协议全部用该模型（单候选），不走目录候选循环。 */
@@ -94,21 +134,33 @@ export async function runProbe(store: Store, channelId: string, opts?: { model?:
   const task = tasks.get(channelId);
   if (!task) return;
   try {
-    const ch = store.getConfig().channels.find((c) => c.id === channelId);
-    if (!ch) { await finishTask(store, channelId, 'channel not found'); return; }
-    const key = ch.keys.find((k) => k.enabled) ?? ch.keys[0];
-    if (!key) { await finishTask(store, channelId, 'no key configured'); return; }
+    const found = store.getConfig().channels.find((c) => c.id === channelId);
+    if (!found) { await finishTask(store, channelId, 'channel not found', task); return; }
+    const ch = structuredClone(found); // 快照：运行中编辑不影响本次任务
+    const key = ch.keys.find((k) => k.enabled);
+    if (!key) { await finishTask(store, channelId, 'no key configured', task); return; }
     const override = opts?.model?.trim();
+    // 候选优先已勾选且非过期模型，其次其余目录模型
+    const candidates = [
+      ...ch.models.filter((m) => m.selected && !m.stale),
+      ...ch.models.filter((m) => !m.selected && !m.stale),
+    ].map((m) => m.id);
     const probeOpts = override
       ? { model: override }
-      : (ch.models.length > 0 ? { model: ch.models.slice(0, 3).map((m) => m.id) } : {});
+      : (candidates.length > 0 ? { model: candidates.slice(0, 3) } : {});
     const results = await probeAll({
       baseUrl: ch.baseUrl,
       apiKey: key.key,
       insecure: ch.insecure,
       timeoutMs: store.getConfig().testDefaults.timeoutMs,
+      signal: taskSignal(channelId),
       ...probeOpts,
     });
+    if (task.stopped) { await finishTask(store, channelId, undefined, task); return; }
+    if (!store.getConfig().channels.some((c) => c.id === channelId)) {
+      await finishTask(store, channelId, 'channel not found', task);
+      return;
+    }
     const state = store.getState();
     if (!state.channels[channelId]) state.channels[channelId] = {};
     state.channels[channelId].probe = results;
@@ -116,10 +168,10 @@ export async function runProbe(store: Store, channelId: string, opts?: { model?:
     logger.info(`probe done channel=${channelId}`, {
       cls: Object.fromEntries(Object.entries(results).map(([p, r]) => [p, r.cls])),
     });
-    await finishTask(store, channelId);
+    await finishTask(store, channelId, undefined, task);
   } catch (e) {
     logger.error('probe failed', { error: (e as Error).message });
-    await finishTask(store, channelId, (e as Error).message);
+    await finishTask(store, channelId, (e as Error).message, task);
   }
 }
 
@@ -128,10 +180,11 @@ export async function runCatalog(store: Store, channelId: string): Promise<void>
   const task = tasks.get(channelId);
   if (!task) return;
   try {
-    const ch = store.getConfig().channels.find((c) => c.id === channelId);
-    if (!ch) { await finishTask(store, channelId, 'channel not found'); return; }
-    const key = ch.keys.find((k) => k.enabled) ?? ch.keys[0];
-    if (!key) { await finishTask(store, channelId, 'no key configured'); return; }
+    const found = store.getConfig().channels.find((c) => c.id === channelId);
+    if (!found) { await finishTask(store, channelId, 'channel not found', task); return; }
+    const ch = structuredClone(found);
+    const key = ch.keys.find((k) => k.enabled);
+    if (!key) { await finishTask(store, channelId, 'no key configured', task); return; }
     const probe = store.getState().channels[channelId]?.probe;
     const result = await fetchCatalog({
       baseUrl: ch.baseUrl,
@@ -139,15 +192,17 @@ export async function runCatalog(store: Store, channelId: string): Promise<void>
       insecure: ch.insecure,
       timeoutMs: store.getConfig().testDefaults.timeoutMs,
       probe,
+      signal: taskSignal(channelId),
     });
+    if (task.stopped) { await finishTask(store, channelId, undefined, task); return; }
     if (!result.ok) {
       // 失败/空目录：明确报错，保留现有目录
-      await finishTask(store, channelId, `catalog_failed: ${result.error ?? 'unknown'}`);
+      await finishTask(store, channelId, `catalog_failed: ${result.error ?? 'unknown'}`, task);
       return;
     }
     const cfg = store.getConfig();
     const idx = cfg.channels.findIndex((c) => c.id === channelId);
-    if (idx < 0) { await finishTask(store, channelId, 'channel not found'); return; }
+    if (idx < 0) { await finishTask(store, channelId, 'channel not found', task); return; }
     cfg.channels[idx].models = mergeCatalog(cfg.channels[idx].models, result.models);
     await store.saveConfig();
     const st = store.getState();
@@ -155,9 +210,9 @@ export async function runCatalog(store: Store, channelId: string): Promise<void>
     st.channels[channelId].catalogAt = new Date().toISOString();
     await store.saveState();
     logger.info(`catalog done channel=${channelId}`, { count: result.models.length });
-    await finishTask(store, channelId);
+    await finishTask(store, channelId, undefined, task);
   } catch (e) {
     logger.error('catalog failed', { error: (e as Error).message });
-    await finishTask(store, channelId, (e as Error).message);
+    await finishTask(store, channelId, (e as Error).message, task);
   }
 }

@@ -7,11 +7,18 @@ import { join } from 'node:path';
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 let stream: WriteStream | null = null;
 let streamFailed = false;
+let logDir = join(process.env.DATA_DIR || 'data', 'logs');
+let bytesSinceCheck = 0;
+
+/** 由入口注入实际 DATA_DIR，避免与 Store 数据目录不一致 */
+export function initLogger(dataDir: string): void {
+  logDir = join(dataDir, 'logs');
+}
 
 function logStream(): WriteStream | null {
   if (stream || streamFailed) return stream;
   try {
-    const dir = join(process.env.DATA_DIR || 'data', 'logs');
+    const dir = logDir;
     mkdirSync(dir, { recursive: true });
     const file = join(dir, 'start.log');
     try {
@@ -32,19 +39,44 @@ function logStream(): WriteStream | null {
 
 type Level = 'info' | 'warn' | 'error';
 
+function rotateIfNeeded(): void {
+  try {
+    const file = join(logDir, 'start.log');
+    if (statSync(file).size <= MAX_LOG_BYTES) return;
+    stream?.end();
+    stream = null;
+    renameSync(file, `${file}.1`);
+  } catch {
+    // 文件不存在/轮转失败不影响运行
+  }
+}
+
 function write(level: Level, message: string, meta?: unknown): void {
   let metaStr = '';
   if (meta !== undefined) {
-    try {
-      metaStr = ' ' + JSON.stringify(meta);
-    } catch {
-      metaStr = ' [unserializable meta]';
+    if (meta instanceof Error) {
+      metaStr = ' ' + (meta.stack ?? meta.message);
+    } else {
+      try {
+        metaStr = ' ' + JSON.stringify(meta);
+      } catch {
+        metaStr = ' [unserializable meta]';
+      }
     }
   }
   const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] ${message}${metaStr}`;
   // eslint-disable-next-line no-console
   console.log(line);
-  logStream()?.write(line + '\n');
+  const out = logStream();
+  if (out) {
+    // 背压时丢文件日志（console 仍有），不让慢磁盘在内存里排队
+    if (out.writableLength < 1024 * 1024) out.write(line + '\n');
+    bytesSinceCheck += line.length + 1;
+    if (bytesSinceCheck > 1024 * 1024) {
+      bytesSinceCheck = 0;
+      rotateIfNeeded();
+    }
+  }
 }
 
 export const logger = {

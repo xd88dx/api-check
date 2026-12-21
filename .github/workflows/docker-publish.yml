@@ -17,7 +17,6 @@ concurrency:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   REGISTRY: ghcr.io
@@ -26,21 +25,27 @@ jobs:
   vet:
     name: Vet
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+          cache: pnpm
       - name: Install
         run: pnpm install --frozen-lockfile
-      - name: Build
-        run: pnpm build
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: i18n audit
+        run: pnpm i18n:audit
       - name: Test
         run: pnpm test
+      - name: Build
+        run: pnpm build
 
   docker:
     name: Docker image (${{ matrix.arch }})
@@ -56,6 +61,10 @@ jobs:
             platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -107,9 +116,11 @@ jobs:
     name: Publish multi-arch manifest
     needs: docker
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
       - name: Download digests
         uses: actions/download-artifact@v4
         with:

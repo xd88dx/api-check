@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChannelSummary } from '../types';
 import EmptyState from './EmptyState';
+import { formatAgo } from '../shared';
 import { GripIcon, TrashIcon } from './icons';
 
 interface Props {
@@ -11,17 +12,6 @@ interface Props {
   onEdit: (id: string) => void;
   onDelete: (ch: ChannelSummary) => void;
   onReorder: (ids: string[]) => void;
-}
-
-function formatAgo(iso: string | null, t: (k: string) => string): string {
-  if (!iso) return t('channel.never');
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.floor(diff / 60000);
-  if (min < 1) return t('catalog.justNow');
-  if (min < 60) return `${min} ${t('catalog.minutes')} ${t('catalog.ago')}`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} ${t('catalog.hours')} ${t('catalog.ago')}`;
-  return `${Math.floor(hr / 24)} ${t('catalog.days')} ${t('catalog.ago')}`;
 }
 
 function ratioClass(ok: number, total: number): string {
@@ -43,7 +33,7 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
       channels: list.length,
       keys: list.reduce((n, c) => n + c.enabledKeyCount, 0),
       models: list.reduce((n, c) => n + c.selectedModelCount, 0),
-      healthy: list.filter((c) => c.probeOk > 0).length,
+      healthy: list.filter((c) => c.enabled && c.probeOk > 0).length,
     };
   }, [channels]);
 
@@ -55,6 +45,17 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
     if (from < 0 || to < 0) return;
     ids.splice(from, 1);
     ids.splice(to, 0, dragId);
+    onReorder(ids);
+  };
+
+  const move = (id: string, delta: number) => {
+    if (!channels) return;
+    const ids = channels.map((c) => c.id);
+    const from = ids.indexOf(id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, id);
     onReorder(ids);
   };
 
@@ -118,18 +119,12 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
               </tr>
             </thead>
             <tbody>
-              {channels.map((c) => (
+              {channels.map((c, idx) => (
                 <tr
                   key={c.id}
-                  draggable
-                  tabIndex={0}
                   className={`${dragId === c.id ? 'dragging' : ''} ${
                     overId === c.id && dragId !== c.id ? 'drop-target' : ''
                   } ${c.enabled ? '' : 'row-disabled'}`}
-                  onDragStart={(e) => {
-                    setDragId(c.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     if (overId !== c.id) setOverId(c.id);
@@ -140,27 +135,39 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
                     setDragId(null);
                     setOverId(null);
                   }}
-                  onDragEnd={() => {
-                    dragEndedAt.current = Date.now();
-                    setDragId(null);
-                    setOverId(null);
-                  }}
                   onClick={() => {
                     if (Date.now() - dragEndedAt.current < 200) return;
                     onEdit(c.id);
                   }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onEdit(c.id);
-                    }
-                  }}
                 >
-                  <td className="drag-cell" title={t('channel.drag')} onClick={(e) => e.stopPropagation()}>
+                  <td
+                    className="drag-cell"
+                    title={t('channel.drag')}
+                    draggable
+                    onDragStart={(e) => {
+                      setDragId(c.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragEnd={() => {
+                      dragEndedAt.current = Date.now();
+                      setDragId(null);
+                      setOverId(null);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <GripIcon />
                   </td>
                   <td>
-                    <span className="row-name">{c.name}</span>
+                    <button
+                      type="button"
+                      className="row-name link"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEdit(c.id);
+                      }}
+                    >
+                      {c.name}
+                    </button>
                     <span className="row-sub mono">{c.baseUrl}</span>
                   </td>
                   <td>
@@ -190,6 +197,32 @@ export default function ChannelList({ channels, loading, onAdd, onEdit, onDelete
                   </td>
                   <td className="cell-muted">{formatAgo(c.lastTestAt, t)}</td>
                   <td className="col-ops">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t('channel.moveUp')}
+                      aria-label={t('channel.moveUp')}
+                      disabled={idx === 0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        move(c.id, -1);
+                      }}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={t('channel.moveDown')}
+                      aria-label={t('channel.moveDown')}
+                      disabled={idx === channels.length - 1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        move(c.id, 1);
+                      }}
+                    >
+                      ↓
+                    </button>
                     <button
                       type="button"
                       className="icon-btn danger"

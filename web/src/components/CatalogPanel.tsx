@@ -1,7 +1,9 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api';
-import type { PublicChannel, PublicModel, TaskState } from '../types';
+import type { PublicChannel, PublicModel } from '../types';
+import type { TaskControls } from './ChannelEdit';
+import { formatAgo } from '../shared';
 import EmptyState from './EmptyState';
 import { CopyIcon, PlusIcon, XIcon } from './icons';
 
@@ -9,20 +11,11 @@ interface Props {
   channel: PublicChannel;
   onError: (msg: string) => void;
   onRefresh: () => Promise<void>;
+  controls: TaskControls;
 }
 
-function formatAgo(iso: string, t: (k: string, o?: Record<string, unknown>) => string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const min = Math.floor(diff / 60000);
-  if (min < 1) return t('catalog.justNow');
-  if (min < 60) return `${min} ${t('catalog.minutes')} ${t('catalog.ago')}`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr} ${t('catalog.hours')} ${t('catalog.ago')}`;
-  const d = Math.floor(hr / 24);
-  return `${d} ${t('catalog.days')} ${t('catalog.ago')}`;
-}
+const RENDER_CAP = 300;
 
-/** 单个模型 chip，memo 后过滤输入/轮询重渲染时未变化的 chip 不重绘 */
 const ModelChip = memo(function ModelChip({
   m,
   copied,
@@ -38,7 +31,7 @@ const ModelChip = memo(function ModelChip({
 }) {
   const { t } = useTranslation();
   return (
-    <label
+    <div
       className={`chip ${m.selected ? 'selected' : ''} ${m.source} ${
         m.source === 'manual' || m.stale ? 'chip-missing' : ''
       }`}
@@ -46,6 +39,7 @@ const ModelChip = memo(function ModelChip({
       <input
         type="checkbox"
         checked={m.selected}
+        aria-label={m.id}
         onChange={(e) => onToggle(m.id, e.target.checked)}
       />
       <span className="chip-name">{m.id}</span>
@@ -54,11 +48,7 @@ const ModelChip = memo(function ModelChip({
         className="chip-copy"
         title={t('catalog.copyModel')}
         aria-label={t('catalog.copyModel')}
-        onClick={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onCopy(m.id);
-        }}
+        onClick={() => onCopy(m.id)}
       >
         <CopyIcon size={12} />
       </button>
@@ -70,35 +60,38 @@ const ModelChip = memo(function ModelChip({
           className="chip-x"
           title={t('catalog.removeModel')}
           aria-label={t('catalog.removeModel')}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onRemove(m.id);
-          }}
+          onClick={() => onRemove(m.id)}
         >
           ×
         </button>
       )}
-    </label>
+    </div>
   );
 });
 
-export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
+export default function CatalogPanel({ channel, onError, onRefresh, controls }: Props) {
   const { t } = useTranslation();
-  const [task, setTask] = useState<TaskState | null>(null);
-  const [lastError, setLastError] = useState<string | null>(null);
   const [manualName, setManualName] = useState('');
-  const [filter, setFilter] = useState(''); // §12.3：客户端关键字过滤（大小写不敏感子串）
-  // M6 §13.4：chip 复制反馈（自动消失）
+  const [filter, setFilter] = useState('');
   const [copiedModelId, setCopiedModelId] = useState<string | null>(null);
+  const [renderCap, setRenderCap] = useState(RENDER_CAP);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const task = controls.task;
+  const running = task?.running === true && task.type === 'catalog';
+  const anyRunning = task?.running === true;
+  const lastError =
+    task && !task.running && task.type === 'catalog' ? (task.error ?? null) : null;
 
   useEffect(() => {
     return () => {
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    setRenderCap(RENDER_CAP);
+  }, [filter, channel.id]);
 
   const copyModelId = useCallback(
     async (id: string) => {
@@ -114,57 +107,39 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
     [onError, t],
   );
 
-  const poll = useCallback(async () => {
-    try {
-      const { task: tsk } = await api.getTask(channel.id);
-      setTask(tsk);
-      if (tsk?.running) {
-        timer.current = setTimeout(() => void poll(), 800);
-      } else if (tsk && !tsk.running) {
-        if (tsk.error) setLastError(tsk.error);
-        await onRefresh();
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [channel.id, onRefresh]);
-
-  // M5 G6 加固：挂载时若已有运行中任务恢复轮询
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const { task: tsk } = await api.getTask(channel.id);
-        if (cancelled) return;
-        if (tsk?.running) {
-          setTask(tsk);
-          timer.current = setTimeout(() => void poll(), 800);
-        }
-      } catch {
-        /* ignore */
-      }
-    })();
-    return () => {
-      cancelled = true;
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, [channel.id, poll]);
-
-  const refresh = async () => {
-    setLastError(null);
+  const refreshCatalog = async () => {
     try {
       const { task: tsk } = await api.startCatalog(channel.id);
-      setTask(tsk);
-      await poll();
+      controls.onTaskStarted(tsk);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) onError(t('error.taskConflict'));
-      else onError(t('catalog.failed') + (err instanceof Error ? err.message : ''));
+      if (err instanceof ApiError && err.body.error === 'channel_disabled') {
+        onError(t('error.channelDisabled'));
+      } else if (err instanceof ApiError && err.status === 409) {
+        onError(t('error.taskConflict'));
+      } else {
+        onError(t('catalog.failed') + (err instanceof Error ? err.message : ''));
+      }
     }
   };
 
-  // 乐观勾选：点击立即变色，接口+全量刷新在后台完成；失败回滚并报错。
-  // overrides 覆盖在服务端数据之上，刷新回来后清除对应项。
+  // ---- 勾选串行队列：快速连点按序发送完整集合，旧请求不会覆盖新集合 ----
+  const selectedRef = useRef<Set<string>>(
+    new Set(channel.models.filter((m) => m.selected).map((m) => m.id)),
+  );
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingRef = useRef(0);
+
+  // 服务端数据刷新且无待发勾选时，同步本地勾选基线
+  useEffect(() => {
+    if (pendingRef.current === 0) {
+      selectedRef.current = new Set(
+        channel.models.filter((m) => m.selected).map((m) => m.id),
+      );
+      setOverrides({});
+    }
+  }, [channel.models]);
+
   const effectiveModels = useMemo(
     () =>
       Object.keys(overrides).length === 0
@@ -176,11 +151,49 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
           ),
     [channel.models, overrides],
   );
-  const effectiveRef = useRef(effectiveModels);
-  effectiveRef.current = effectiveModels;
 
-  // 过滤只影响展示，不影响勾选状态/手动添加/重取（§12.3）。
-  // deferred 让输入框先响应、列表过滤稍后跟上，模型多时打字不卡。
+  const enqueue = useCallback(
+    (op: () => Promise<void>) => {
+      pendingRef.current += 1;
+      queueRef.current = queueRef.current
+        .then(op)
+        .catch(() => onError(t('error.save')))
+        .finally(() => {
+          pendingRef.current -= 1;
+          if (pendingRef.current === 0) setOverrides({});
+        });
+      return queueRef.current;
+    },
+    [onError, t],
+  );
+
+  const applySelected = useCallback(
+    (nextSelected: Set<string>) => {
+      selectedRef.current = new Set(nextSelected);
+      const snapshot = [...nextSelected];
+      setOverrides(() => {
+        const next: Record<string, boolean> = {};
+        for (const m of channel.models) next[m.id] = nextSelected.has(m.id);
+        return next;
+      });
+      void enqueue(async () => {
+        await api.updateModels(channel.id, { selected: snapshot });
+        await onRefresh();
+      });
+    },
+    [channel.id, channel.models, enqueue, onRefresh],
+  );
+
+  const toggle = useCallback(
+    (id: string, selected: boolean) => {
+      const next = new Set(selectedRef.current);
+      if (selected) next.add(id);
+      else next.delete(id);
+      applySelected(next);
+    },
+    [applySelected],
+  );
+
   const deferredFilter = useDeferredValue(filter);
   const kw = deferredFilter.trim().toLowerCase();
   const visibleModels = useMemo(
@@ -188,76 +201,47 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
     [effectiveModels, kw],
   );
 
-  const applySelected = useCallback(
-    async (nextSelected: Set<string>, touched: string[]) => {
-      setOverrides((prev) => {
-        const next = { ...prev };
-        for (const id of touched) next[id] = nextSelected.has(id);
-        return next;
-      });
-      try {
-        await api.updateModels(channel.id, { selected: [...nextSelected] });
-        await onRefresh();
-      } catch {
-        onError(t('error.save'));
-      } finally {
-        setOverrides((prev) => {
-          const next = { ...prev };
-          for (const id of touched) delete next[id];
-          return next;
-        });
-      }
-    },
-    [channel.id, onRefresh, onError, t],
-  );
+  // 全选/全不选按当前输入同步计算可见集，不吃 deferred 的旧过滤结果
+  const visibleNow = useCallback(() => {
+    const k = filter.trim().toLowerCase();
+    return k ? effectiveModels.filter((m) => m.id.toLowerCase().includes(k)) : effectiveModels;
+  }, [effectiveModels, filter]);
 
-  const toggle = useCallback(
-    (id: string, selected: boolean) => {
-      const next = new Set(effectiveRef.current.filter((m) => m.selected).map((m) => m.id));
-      if (selected) next.add(id);
-      else next.delete(id);
-      void applySelected(next, [id]);
-    },
-    [applySelected],
-  );
-
-  // 筛选生效时，全选/全不选只作用于当前可见（筛选结果）的模型，范围外勾选保持不变
-  const selectAll = async () => {
-    const selected = new Set(effectiveModels.filter((m) => m.selected).map((m) => m.id));
-    for (const m of visibleModels) selected.add(m.id);
-    await applySelected(selected, visibleModels.map((m) => m.id));
+  const selectAll = () => {
+    const next = new Set(selectedRef.current);
+    for (const m of visibleNow()) next.add(m.id);
+    applySelected(next);
   };
 
-  const selectNone = async () => {
-    const visible = new Set(visibleModels.map((m) => m.id));
-    await applySelected(
-      new Set(effectiveModels.filter((m) => m.selected && !visible.has(m.id)).map((m) => m.id)),
-      visibleModels.map((m) => m.id),
-    );
+  const selectNone = () => {
+    const next = new Set(selectedRef.current);
+    for (const m of visibleNow()) next.delete(m.id);
+    applySelected(next);
   };
 
-  const addManual = async () => {
+  const addManual = () => {
     const name = manualName.trim();
     if (!name) return;
-    setManualName('');
-    await api.updateModels(channel.id, { addManual: [name] });
-    await onRefresh();
+    void enqueue(async () => {
+      await api.updateModels(channel.id, { addManual: [name] });
+      setManualName('');
+      await onRefresh();
+    });
   };
 
   const removeModel = useCallback(
     (id: string) => {
-      void (async () => {
+      void enqueue(async () => {
         await api.updateModels(channel.id, { removeModels: [id] });
         await onRefresh();
-      })();
+      });
     },
-    [channel.id, onRefresh],
+    [channel.id, enqueue, onRefresh],
   );
 
   const copyModel = useCallback((id: string) => void copyModelId(id), [copyModelId]);
-
-  const running = task?.running === true;
   const catalogAt = channel.state?.catalogAt;
+  const shownModels = visibleModels.slice(0, renderCap);
 
   return (
     <section className="catalog-panel" id="section-catalog">
@@ -274,25 +258,48 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
           )}
         </h3>
         <div className="catalog-actions">
-          <button type="button" className="ghost" onClick={() => void selectAll()}>{t('catalog.selectAll')}</button>
-          <button type="button" className="ghost" onClick={() => void selectNone()}>{t('catalog.selectNone')}</button>
-          <button type="button" className="primary" disabled={running} onClick={() => void refresh()}>
-            {running && <span className="spinner" aria-hidden="true" />}
-            {running ? t('catalog.refreshing') : t('catalog.refresh')}
+          <button type="button" className="ghost" onClick={selectAll}>
+            {t('catalog.selectAll')}
           </button>
+          <button type="button" className="ghost" onClick={selectNone}>
+            {t('catalog.selectNone')}
+          </button>
+          {running ? (
+            <button type="button" className="danger" onClick={() => void controls.onStop()}>
+              {t('catalog.stop')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary"
+              disabled={anyRunning || !channel.enabled}
+              onClick={() => void refreshCatalog()}
+            >
+              {t('catalog.refresh')}
+            </button>
+          )}
         </div>
       </div>
+      {running && (
+        <p className="catalog-ts">
+          <span className="spinner" aria-hidden="true" /> {t('catalog.refreshing')}
+        </p>
+      )}
       {lastError && (
         <p className="error">
           {lastError.includes('empty_catalog')
             ? t('catalog.errorEmpty')
-            : `${t('catalog.failed')}${lastError}`}
+            : lastError === 'no key configured'
+              ? t('probe.noKey')
+              : `${t('catalog.failed')}${lastError}`}
         </p>
       )}
       {catalogAt && (
-        <p className="catalog-ts">{t('catalog.timestamp')}{formatAgo(catalogAt, t)}</p>
+        <p className="catalog-ts">
+          {t('catalog.timestamp')}
+          {formatAgo(catalogAt, t)}
+        </p>
       )}
-      {/* M6 §13.3：手动添加组在左、过滤框在右，同一行 */}
       <div className="catalog-add">
         <div className="field-wrap catalog-filter-wrap">
           <input
@@ -321,7 +328,7 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
-                void addManual();
+                addManual();
               }
             }}
           />
@@ -331,7 +338,7 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
             title={t('catalog.addManual')}
             aria-label={t('catalog.addManual')}
             disabled={!manualName.trim()}
-            onClick={() => void addManual()}
+            onClick={addManual}
           >
             <PlusIcon size={14} />
           </button>
@@ -342,18 +349,31 @@ export default function CatalogPanel({ channel, onError, onRefresh }: Props) {
       ) : visibleModels.length === 0 ? (
         <EmptyState text={t('catalog.noMatch')} />
       ) : (
-        <div className="chips">
-          {visibleModels.map((m) => (
-            <ModelChip
-              key={m.id}
-              m={m}
-              copied={copiedModelId === m.id}
-              onToggle={toggle}
-              onCopy={copyModel}
-              onRemove={removeModel}
-            />
-          ))}
-        </div>
+        <>
+          <div className="chips">
+            {shownModels.map((m) => (
+              <ModelChip
+                key={m.id}
+                m={m}
+                copied={copiedModelId === m.id}
+                onToggle={toggle}
+                onCopy={copyModel}
+                onRemove={removeModel}
+              />
+            ))}
+          </div>
+          {visibleModels.length > shownModels.length && (
+            <div className="actions">
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setRenderCap((c) => c + RENDER_CAP)}
+              >
+                {t('common.showMore', { n: shownModels.length, total: visibleModels.length })}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

@@ -224,16 +224,21 @@ describe('配置指纹稳定性（J5）', () => {
     expect(configHash(store.getConfig())).toBe(before);
   });
 
-  it('e) 改 key 明文 → 指纹变；改易变字段（id/createdAt）→ 指纹不变', () => {
+  it('e) 改 key 明文/id/顺序 → 指纹变；改 createdAt → 指纹不变', () => {
     const withKey = (key: string) => configHash({ channels: [makeChannel({ keys: [mkKey(key)] })], testDefaults: TD });
     expect(withKey('sk-aaa')).not.toBe(withKey('sk-bbb'));
 
     const a = configHash({ channels: [makeChannel()], testDefaults: TD });
-    const b = configHash({
-      channels: [makeChannel({ id: 'other-id', createdAt: '2030-01-01T00:00:00.000Z' })],
+    const createdOnly = configHash({
+      channels: [makeChannel({ createdAt: '2030-01-01T00:00:00.000Z' })],
       testDefaults: TD,
     });
-    expect(a).toBe(b);
+    expect(createdOnly).toBe(a);
+    const otherId = configHash({
+      channels: [makeChannel({ id: 'other-id' })],
+      testDefaults: TD,
+    });
+    expect(otherId).not.toBe(a);
   });
 });
 

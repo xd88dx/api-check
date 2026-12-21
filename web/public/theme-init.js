@@ -9,6 +9,10 @@
           ? 'dark'
           : 'light';
     document.documentElement.dataset.theme = theme;
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0b1220' : '#f4f6fb');
+    var lang = localStorage.getItem('api-check.lang');
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
   } catch (e) {
     document.documentElement.dataset.theme = 'light';
   }

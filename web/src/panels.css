@@ -13,7 +13,6 @@
 
 .probe-row {
   display: grid;
-  grid-template-columns: 96px 116px 1fr 64px 92px;
   gap: var(--sp-3);
   align-items: center;
   padding: 10px 8px;
@@ -130,7 +129,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 12px;
+  padding: 6px 12px;
+  min-height: 36px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -173,7 +173,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px;
+  padding: 6px;
+  min-width: 28px;
+  min-height: 28px;
   border: none;
   background: transparent;
   cursor: pointer;
@@ -220,11 +222,6 @@
 .matrix-repeat input { width: 96px; }
 .matrix-repeat-hint { font-weight: 400; color: var(--muted); font-size: 12px; }
 
-.matrix-progress {
-  font-size: 13px;
-  color: var(--muted);
-  margin: var(--sp-1) 0;
-}
 
 .matrix-diff {
   background: var(--bg);
@@ -354,6 +351,7 @@
 .modal p { margin: 0 0 var(--sp-3); color: var(--muted); font-size: 13px; }
 .modal-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--sp-2);
   margin-top: var(--sp-4);
@@ -371,7 +369,7 @@
 
 @media (max-width: 768px) {
   .app { padding: var(--sp-3) var(--sp-3) var(--sp-5); }
-  .topbar { padding: 0 var(--sp-3); }
+  .topbar { padding: 0 var(--sp-3); position: static; }
   .topbar-inner { padding: 11px 0; flex-wrap: wrap; gap: var(--sp-2); }
   .brand { font-size: 16px; }
   .brand small { display: none; }

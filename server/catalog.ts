@@ -34,8 +34,7 @@ export function buildCatalogUrl(baseUrl: string, proto: Protocol): string {
       u.pathname = u.pathname.replace(/\/messages$/, '/models');
       break;
     case 'gemini':
-      u.pathname = u.pathname.replace(/\/v1beta\/models$/, '/v1beta/models');
-      break;
+      break; // 探测 URL 本身即目录 URL
   }
   return u.toString();
 }
@@ -45,12 +44,27 @@ interface FetchOpts {
   apiKey: string;
   insecure?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+const CATALOG_MAX_MODELS = 10000;
+
+function sanitizeModels(models: CatalogModel[]): CatalogModel[] {
+  const seen = new Set<string>();
+  const out: CatalogModel[] = [];
+  for (const m of models) {
+    if (!m || typeof m.id !== 'string' || !m.id || seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(m);
+    if (out.length >= CATALOG_MAX_MODELS) break;
+  }
+  return out;
 }
 
 async function fetchOpenAI(urlStr: string, opts: FetchOpts): Promise<CatalogFetchResult> {
   const url = new URL(urlStr);
   const headers: Record<string, string> = { Authorization: `Bearer ${opts.apiKey}` };
-  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024 });
+  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal });
   const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['data'] });
   if (cls !== 'ok') {
     return { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
@@ -59,61 +73,85 @@ async function fetchOpenAI(urlStr: string, opts: FetchOpts): Promise<CatalogFetc
     const data = JSON.parse(res.body) as { data?: Array<{ id: string; context_window?: number }> };
     const list = data.data ?? [];
     if (list.length === 0) return { ok: false, models: [], error: 'empty_catalog' };
-    return {
-      ok: true,
-      models: list.map((m) => ({ id: m.id, ...(m.context_window ? { contextHint: String(m.context_window) } : {}) })),
-    };
+    const models = sanitizeModels(
+      list.map((m) => ({ id: m.id, ...(m.context_window ? { contextHint: String(m.context_window) } : {}) })),
+    );
+    return models.length ? { ok: true, models } : { ok: false, models: [], error: 'empty_catalog' };
   } catch {
     return { ok: false, models: [], error: 'parse_failed' };
   }
 }
 
 async function fetchAnthropic(urlStr: string, opts: FetchOpts): Promise<CatalogFetchResult> {
-  const url = new URL(urlStr);
   const headers: Record<string, string> = {
     'x-api-key': opts.apiKey,
     'anthropic-version': '2023-06-01',
   };
-  const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024 });
-  const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['data'] });
-  if (cls !== 'ok') {
-    return { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
+  const all: CatalogModel[] = [];
+  let afterId: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const url = new URL(urlStr);
+    url.searchParams.set('limit', '1000');
+    if (afterId) url.searchParams.set('after_id', afterId);
+    const res = await request({ url, method: 'GET', headers, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal });
+    const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['data'] });
+    if (cls !== 'ok') {
+      return all.length
+        ? { ok: true, models: sanitizeModels(all) }
+        : { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
+    }
+    try {
+      const data = JSON.parse(res.body) as {
+        data?: Array<{ id: string }>;
+        has_more?: boolean;
+        last_id?: string;
+      };
+      const list = data.data ?? [];
+      all.push(...list.map((m) => ({ id: m.id })));
+      if (!data.has_more || !data.last_id || list.length === 0) break;
+      afterId = data.last_id;
+    } catch {
+      return { ok: false, models: [], error: 'parse_failed' };
+    }
   }
-  try {
-    const data = JSON.parse(res.body) as { data?: Array<{ id: string }> };
-    const list = data.data ?? [];
-    if (list.length === 0) return { ok: false, models: [], error: 'empty_catalog' };
-    return { ok: true, models: list.map((m) => ({ id: m.id })) };
-  } catch {
-    return { ok: false, models: [], error: 'parse_failed' };
-  }
+  const models = sanitizeModels(all);
+  return models.length ? { ok: true, models } : { ok: false, models: [], error: 'empty_catalog' };
 }
 
 async function fetchGemini(urlStr: string, opts: FetchOpts): Promise<CatalogFetchResult> {
-  const url = new URL(urlStr);
-  url.searchParams.set('pageSize', '1000');
-  url.searchParams.set('key', opts.apiKey);
-  const res = await request({ url, method: 'GET', headers: {}, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024 });
-  const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['models'] });
-  if (cls !== 'ok') {
-    return { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
+  const all: CatalogModel[] = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const url = new URL(urlStr);
+    url.searchParams.set('pageSize', '1000');
+    if (pageToken) url.searchParams.set('pageToken', pageToken);
+    url.searchParams.set('key', opts.apiKey);
+    const res = await request({ url, method: 'GET', headers: {}, timeoutMs: opts.timeoutMs ?? 60000, insecure: opts.insecure, maxBodyBytes: 8 * 1024 * 1024, signal: opts.signal });
+    const cls = classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: ['models'] });
+    if (cls !== 'ok') {
+      return all.length
+        ? { ok: true, models: sanitizeModels(all) }
+        : { ok: false, models: [], error: `${cls}:${res.status ?? 'net'}` };
+    }
+    try {
+      const data = JSON.parse(res.body) as {
+        models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
+        nextPageToken?: string;
+      };
+      const list = data.models ?? [];
+      all.push(
+        ...list
+          .filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
+          .map((m) => ({ id: m.name.replace(/^models\//, '') })),
+      );
+      if (!data.nextPageToken || list.length === 0) break;
+      pageToken = data.nextPageToken;
+    } catch {
+      return { ok: false, models: [], error: 'parse_failed' };
+    }
   }
-  try {
-    const data = JSON.parse(res.body) as {
-      models?: Array<{ name: string; supportedGenerationMethods?: string[] }>;
-    };
-    const list = data.models ?? [];
-    const filtered = list.filter(
-      (m) => (m.supportedGenerationMethods ?? []).includes('generateContent'),
-    );
-    if (filtered.length === 0) return { ok: false, models: [], error: 'empty_catalog' };
-    return {
-      ok: true,
-      models: filtered.map((m) => ({ id: m.name.replace(/^models\//, '') })),
-    };
-  } catch {
-    return { ok: false, models: [], error: 'parse_failed' };
-  }
+  const models = sanitizeModels(all);
+  return models.length ? { ok: true, models } : { ok: false, models: [], error: 'empty_catalog' };
 }
 
 const FETCHERS: Record<Protocol, (url: string, opts: FetchOpts) => Promise<CatalogFetchResult>> = {
@@ -129,6 +167,7 @@ interface CatalogOpts {
   insecure?: boolean;
   timeoutMs?: number;
   probe?: Record<string, ProbeResult>;
+  signal?: AbortSignal;
 }
 
 /** 决定用哪个协议拉目录：优先探测 ok 的协议（openai → anthropic → gemini 顺序；responses 归入 openai 处理） */
@@ -144,7 +183,14 @@ export async function fetchCatalog(opts: CatalogOpts): Promise<CatalogFetchResul
   const okProtos = (['openai', 'responses', 'anthropic', 'gemini'] as Protocol[]).filter(
     (p) => opts.probe?.[p]?.cls === 'ok',
   );
-  const order = okProtos.length > 0 ? okProtos : [pickCatalogProtocol(opts.probe)];
+  const rawOrder = okProtos.length > 0 ? okProtos : [pickCatalogProtocol(opts.probe)];
+  const seenUrls = new Set<string>();
+  const order = rawOrder.filter((proto) => {
+    const u = buildCatalogUrl(opts.baseUrl, proto);
+    if (seenUrls.has(u)) return false;
+    seenUrls.add(u);
+    return true;
+  });
   let first: CatalogFetchResult | null = null;
   for (const proto of order) {
     const result = await FETCHERS[proto](buildCatalogUrl(opts.baseUrl, proto), opts);

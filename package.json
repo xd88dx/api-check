@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "上游渠道可用性管理面板（M1 骨架）",
+  "description": "上游渠道可用性管理面板",
   "scripts": {
-    "build:server": "tsc -p tsconfig.json",
+    "build:server": "tsc -p tsconfig.build.json",
     "build:web": "pnpm --filter web build",
     "build": "pnpm build:server && pnpm build:web",
     "typecheck": "tsc --noEmit -p tsconfig.json && pnpm --filter web typecheck",
@@ -26,10 +26,8 @@
     "typescript": "^5.7.3",
     "vitest": "^3.0.5"
   },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
-  },
-  "packageManager": "pnpm@10.8.0"
+  "packageManager": "pnpm@10.8.0",
+  "engines": {
+    "node": ">=20"
+  }
 }

@@ -82,7 +82,7 @@ export function buildProbeRequest(
     case 'responses':
       headers['Authorization'] = `Bearer ${apiKey}`;
       body = JSON.stringify({ model, input: 'ping', max_output_tokens: 16 });
-      okMarkers = ['output_text'];
+      okMarkers = ['output_text', 'output'];
       break;
     case 'anthropic':
       headers['x-api-key'] = apiKey;
@@ -106,6 +106,7 @@ interface ProbeOpts {
   insecure?: boolean;
   timeoutMs?: number;
   model?: string;
+  signal?: AbortSignal;
 }
 
 async function probeOne(proto: Protocol, opts: ProbeOpts): Promise<ProbeResult> {
@@ -120,6 +121,7 @@ async function probeOne(proto: Protocol, opts: ProbeOpts): Promise<ProbeResult> 
     timeoutMs,
     insecure,
     maxBodyBytes: 256 * 1024,
+    signal: opts.signal,
   });
   const latency = Date.now() - startedAt;
   return {
@@ -127,7 +129,7 @@ async function probeOne(proto: Protocol, opts: ProbeOpts): Promise<ProbeResult> 
     cls: classify({ httpStatus: res.status, body: res.body, timedOut: res.timedOut, okMarkers: spec.okMarkers }),
     latencyMs: latency,
     httpStatus: res.status,
-    rawSnippet: snippet(res.body),
+    rawSnippet: snippet(res.body, [opts.apiKey]),
     at: new Date().toISOString(),
     model,
   };
@@ -140,6 +142,7 @@ export interface ProbeAllOpts {
   insecure?: boolean;
   timeoutMs?: number;
   model?: string | string[]; // 目录非空时传候选模型（string 单候选或 string[] 最多取前 3 个），否则用占位模型
+  signal?: AbortSignal;
 }
 
 async function probeProtocol(
@@ -214,4 +217,32 @@ export function pickMainProtocol(
   const ok = firstOkProtocol(probe);
   if (ok) return ok;
   return hasCatalog ? 'openai' : null;
+}
+
+/**
+ * 矩阵单格请求规格：与探测的区别仅在 gemini——探测 GET 模型列表确认端点，
+ * 矩阵必须对目标模型发 generateContent，否则所有模型同绿假阳性。
+ */
+export function buildMatrixRequest(
+  proto: Protocol,
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+): ProbeRequestSpec {
+  if (proto !== 'gemini') return buildProbeRequest(proto, baseUrl, apiKey, model);
+  const clean = stripTrailingV1(stripTrailingSlash(baseUrl));
+  const displayUrl = `${clean}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const fetchUrl = new URL(displayUrl);
+  fetchUrl.searchParams.set('key', apiKey);
+  return {
+    displayUrl,
+    fetchUrl,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: 'ping' }] }],
+      generationConfig: { maxOutputTokens: 1 },
+    }),
+    okMarkers: ['candidates'],
+  };
 }

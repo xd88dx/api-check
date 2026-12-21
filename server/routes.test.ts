@@ -1,4 +1,4 @@
-// routes.ts HTTP 层测试（M6）：plaintext 端点为全站唯一明文出口；intervalMs 持久化
+// routes.ts HTTP 层测试：明文出口、会话鉴权、校验与任务冲突
 import { describe, it, expect, afterAll, afterEach } from 'vitest';
 import express from 'express';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, type ProbeResult } from './store.js';
 import { createRouter, errorHandler } from './routes.js';
-import { stopAllTestTasks } from './tasks.js';
+import { stopAllTasks } from './tasks.js';
 import { mask } from './mask.js';
 
 const KEY = 'sk-test-0000abcdefgh';
@@ -20,7 +20,7 @@ afterAll(async () => {
   await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
 });
 afterEach(async () => {
-  stopAllTestTasks();
+  stopAllTasks();
   if (server) {
     await new Promise<void>((resolve) => server!.close(() => resolve()));
     server = null;

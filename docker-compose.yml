@@ -4,14 +4,20 @@ services:
     image: api-check:latest
     restart: unless-stopped
     init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "${PROXY_PORT:-3000}:3000"
+      # 默认只绑回环；需要局域网/公网访问时设 BIND_ADDR=0.0.0.0 并务必设置 PANEL_PASSWORD
+      - "${BIND_ADDR:-127.0.0.1}:${PROXY_PORT:-3000}:3000"
     environment:
-      # 可选：设置后面板 /api/* 需 x-auth 头（前端会弹出登录框）；不设则本地裸奔
+      # 设置后 /api/* 需登录（HttpOnly 会话 Cookie）；不设则无鉴权，仅建议回环使用
       PANEL_PASSWORD: ${PANEL_PASSWORD:-}
       # 启用 Gist 同步必填：base64 编码的 32 字节密钥，所有部署节点必须一致
       GIST_ENC_KEY: ${GIST_ENC_KEY:-}
       PORT: "3000"
+      HOST: "0.0.0.0"
       DATA_DIR: /app/data
     volumes:
       - ./data:/app/data

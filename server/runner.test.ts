@@ -4,8 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, type CellResult, type ProbeResult } from './store.js';
-import { runTest, selectAvailableModels, summarizeCell } from './runner.js';
-import { acquireTask, stopAllTestTasks, getTask, runProbe } from './tasks.js';
+import { runTest, summarizeCell } from './runner.js';
+import { acquireTask, stopAllTasks, stopTask, getTask, runProbe } from './tasks.js';
 import { startMock, type MockUpstream } from './mockupstream.js';
 
 const KEY = 'sk-test-0000abcdefgh';
@@ -122,7 +122,7 @@ describe('runTest', () => {
     const runP = runTest(store, channelId, { intervalMs: 60, timeoutMs: 3000 });
     // 两密钥并行：约 100ms 完成第一行、第二行在飞；此时中断应保留已完成格、清队列
     await new Promise((r) => setTimeout(r, 150));
-    expect(stopAllTestTasks()).toBe(1);
+    expect(stopTask(channelId)).toBe(true);
     await runP;
     const task = getTask(channelId)!;
     expect(task.running).toBe(false);
@@ -201,10 +201,11 @@ describe('runTest', () => {
     expect(results['m-ok']![keyIds[0]]!.cls).toBe('ok');
     expect(results['m-429']![keyIds[0]]!.cls).toBe('rate_limited');
     expect(results['m-auth']![keyIds[0]]!.cls).toBe('auth');
-    const keep = selectAvailableModels(results, ['m-ok', 'm-429', 'm-auth']);
-    expect(keep).toContain('m-ok');
-    expect(keep).toContain('m-429');
-    expect(keep).not.toContain('m-auth');
+    // 「只选可用」口径：ok / rate_limited 保留，其余剔除
+    const keep = ['m-ok', 'm-429', 'm-auth'].filter((id) =>
+      Object.values(results[id]!).some((c) => c.cls === 'ok' || c.cls === 'rate_limited'),
+    );
+    expect(keep).toEqual(['m-ok', 'm-429']);
   });
 
   it('全部协议非 ok 且目录为空 → 拒绝启动，报 probe_first', async () => {
@@ -262,29 +263,9 @@ describe('runTest', () => {
     expect(acquireTask(channelId, 'probe', 4)).toBeNull();
     expect(acquireTask(channelId, 'catalog', 1)).toBeNull();
     expect(acquireTask(channelId, 'test', 0)).toBeNull();
-    stopAllTestTasks();
+    stopAllTasks();
     await runP;
     expect(acquireTask(channelId, 'probe', 4)).not.toBeNull();
-  });
-});
-
-describe('selectAvailableModels', () => {
-  it('ok / rate_limited 保留，timeout / error / unsupported / 无结果剔除', () => {
-    const mk = (cls: CellResult['cls']): CellResult => ({
-      cls,
-      latencyMs: 1,
-      httpStatus: 200,
-      rawSnippet: '',
-      at: '',
-    });
-    const results: Record<string, Record<string, CellResult>> = {
-      a: { k1: mk('ok') },
-      b: { k1: mk('rate_limited') },
-      c: { k1: mk('timeout') },
-      d: { k1: mk('error') },
-      e: { k1: mk('unsupported') },
-    };
-    expect(selectAvailableModels(results, ['a', 'b', 'c', 'd', 'e', 'f'])).toEqual(['a', 'b']);
   });
 });
 

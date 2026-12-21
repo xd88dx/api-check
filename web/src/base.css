@@ -367,6 +367,9 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .error { color: var(--danger); font-size: 13px; margin: var(--sp-2) 0; }
 
 .error-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
   background: var(--danger-soft);
   color: var(--danger);
   border: 1px solid var(--danger-border);
@@ -375,18 +378,8 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   margin-bottom: var(--sp-4);
   font-size: 13px;
 }
-
-/* ---------- M8 §15.3：设置卡（列表页） ---------- */
-
-.warning-banner {
-  background: var(--warn-soft);
-  color: var(--warn);
-  border: 1px solid var(--warn-border);
-  padding: 10px 14px;
-  border-radius: var(--radius-m);
-  margin-bottom: var(--sp-4);
-  font-size: 13px;
-}
+.error-banner span { flex: 1; }
+.warning-banner { margin-bottom: var(--sp-4); }
 
 .form-row {
   display: flex;
@@ -400,6 +393,8 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
 .form-row input { width: 100%; }
 
 .form-error { color: var(--danger); font-size: 12px; margin-top: 6px; }
+.form-success { color: var(--ok); font-size: 12px; margin-top: 6px; }
+.form-hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
 
 .gist-hint,
 .gist-status {
@@ -408,11 +403,6 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   margin: 0 0 var(--sp-3);
 }
 
-.gist-actions {
-  display: flex;
-  gap: var(--sp-2);
-  flex-wrap: wrap;
-}
 
 /* ---------- 表格：斑马纹 + hover ---------- */
 
@@ -464,8 +454,8 @@ input[type='number'] { font-variant-numeric: tabular-nums; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border-radius: var(--radius-s);
   color: var(--muted);

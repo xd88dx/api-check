@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mask, maskKeyInRecord } from './mask.js';
+import { mask } from './mask.js';
 
 describe('mask', () => {
   it('长度 >= 12：前5 + … + 后5', () => {
@@ -23,15 +23,3 @@ describe('mask', () => {
   });
 });
 
-describe('maskKeyInRecord', () => {
-  it('对对象的 key 字段掩码', () => {
-    expect(maskKeyInRecord({ key: 'sk-test-abcdefghijklmnop', label: 'x' })).toEqual({
-      key: 'sk-te…lmnop',
-      label: 'x',
-    });
-  });
-
-  it('key 非字符串时原样返回', () => {
-    expect(maskKeyInRecord({ key: 123 } as never)).toEqual({ key: 123 });
-  });
-});

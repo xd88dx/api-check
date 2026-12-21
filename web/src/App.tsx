@@ -1,24 +1,25 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, logout, onUnauthorized } from './api';
+import { api, ApiError, logout, onUnauthorized } from './api';
+import { downloadJson } from './shared';
 import type { ChannelSummary, PublicChannel, TestDefaults } from './types';
 import ChannelList from './components/ChannelList';
-import ChannelEdit from './components/ChannelEdit';
 import LangSwitcher from './components/LangSwitcher';
 import ThemeToggle from './components/ThemeToggle';
 import ConfirmDialog from './components/ConfirmDialog';
 import LoginModal from './components/LoginModal';
-import GistModal from './components/GistModal';
 import { BrandIcon } from './components/icons';
+
+const ChannelEdit = lazy(() => import('./components/ChannelEdit'));
+const GistModal = lazy(() => import('./components/GistModal'));
 
 type View = { mode: 'list' } | { mode: 'edit'; id: string | null };
 
-/** M5 §12.6：视图持久化到 location.hash（#/list、#/channel/<id>、#/channel/new） */
 function viewFromHash(): View {
   try {
     const m = /^#\/channel\/([^/]+)$/.exec(window.location.hash);
     if (m) {
-      const id = decodeURIComponent(m[1]);
+      const id = decodeURIComponent(m[1]!);
       return { mode: 'edit', id: id === 'new' ? null : id };
     }
   } catch {
@@ -34,54 +35,106 @@ function hashFromView(v: View): string {
   return '#/list';
 }
 
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+
 export default function App() {
   const { t } = useTranslation();
   const [channels, setChannels] = useState<ChannelSummary[] | null>(null);
   const [detail, setDetail] = useState<PublicChannel | null>(null);
+  const [detailError, setDetailError] = useState(false);
   const [testDefaults, setTestDefaults] = useState<TestDefaults | null>(null);
   const [view, setView] = useState<View>(viewFromHash);
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ChannelSummary | null>(null);
+  const [pendingExport, setPendingExport] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [authRequired, setAuthRequired] = useState<boolean | null>(null);
   const [gistOpen, setGistOpen] = useState(false);
   const [pendingImport, setPendingImport] = useState<unknown | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const importInput = useRef<HTMLInputElement | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const refreshSeq = useRef(0);
+  const tRef = useRef(t);
+  tRef.current = t;
 
-  // 视图变化写入 hash（replaceState：不产生多余历史记录、不触发滚动）
+  // 视图变化写入 hash（产生历史记录，浏览器前进/后退可用）
   useEffect(() => {
-    try {
-      window.history.replaceState(null, '', hashFromView(view));
-    } catch {
-      // 忽略（如 file:// 等受限环境）
+    const hash = hashFromView(view);
+    if (window.location.hash !== hash) {
+      try {
+        window.history.pushState(null, '', hash);
+      } catch {
+        // 忽略（如 file:// 等受限环境）
+      }
     }
   }, [view]);
 
-  const refresh = useCallback(async () => {
+  useEffect(() => {
+    const onHash = () => {
+      const next = viewFromHash();
+      const cur = viewRef.current;
+      if (next.mode !== cur.mode || (next.mode === 'edit' && cur.mode === 'edit' && next.id !== cur.id)) {
+        setView(next);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('popstate', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('popstate', onHash);
+    };
+  }, []);
+
+  const refresh = useCallback(async (target?: View) => {
+    const seq = ++refreshSeq.current;
+    const v = target ?? viewRef.current;
     try {
       const { channels: list, testDefaults: td, authRequired: ar } = await api.listChannels();
+      if (seq !== refreshSeq.current) return;
       setChannels(list);
       setTestDefaults(td);
       setAuthRequired(ar);
       setError(null);
-      if (view.mode === 'edit' && view.id) {
-        const { channel } = await api.getChannel(view.id);
-        setDetail(channel);
+      if (v.mode === 'edit' && v.id) {
+        try {
+          const { channel } = await api.getChannel(v.id);
+          if (seq !== refreshSeq.current) return;
+          setDetail(channel);
+          setDetailError(false);
+        } catch (err) {
+          if (seq !== refreshSeq.current) return;
+          if (err instanceof ApiError && err.status === 404) {
+            setDetail(null);
+            setView({ mode: 'list' });
+            setNotice(tRef.current('channel.notFound'));
+          } else {
+            setDetailError(true);
+          }
+        }
       }
     } catch {
-      setError(t('error.load'));
+      if (seq === refreshSeq.current) setError(tRef.current('error.load'));
     }
-  }, [t, view]);
+  }, []);
 
-  // M8 §15.1：401 → 弹登录框；登录成功后 api 内部唤醒 loginWaiter 重放原请求。
-  // 竞态修复：同一 effect 内先注册 onUnauthorized、后发首请求，顺序有保证；
-  // 注册前窗口到达的 401 由 api 记待处理态、注册时立即触发
   useEffect(() => {
     onUnauthorized(() => setLoginOpen(true));
     void refresh();
     return () => onUnauthorized(null);
   }, [refresh]);
+
+  // 切换视图时刷新对应数据（返回列表看最新摘要、进编辑页拉详情）
+  const firstView = useRef(true);
+  useEffect(() => {
+    if (firstView.current) {
+      firstView.current = false;
+      return;
+    }
+    setDetailError(false);
+    void refresh(view);
+  }, [view, refresh]);
 
   useEffect(() => {
     if (!notice) return;
@@ -96,28 +149,26 @@ export default function App() {
       setPendingDelete(null);
       await refresh();
     } catch {
+      setPendingDelete(null);
       setError(t('error.save'));
     }
   };
 
   const handleExport = async () => {
+    setPendingExport(false);
     try {
       const data = await api.exportBackup();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `api-check_backup_${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      downloadJson(`api-check_backup_${new Date().toISOString().slice(0, 10)}.json`, data);
     } catch {
       setNotice(t('backup.exportFailed'));
     }
   };
 
   const handleImportFile = async (file: File) => {
+    if (file.size > MAX_IMPORT_BYTES) {
+      setNotice(t('backup.importTooLarge'));
+      return;
+    }
     try {
       const data = JSON.parse(await file.text()) as { config?: { channels?: unknown } };
       if (!Array.isArray(data?.config?.channels)) throw new Error('invalid backup');
@@ -154,8 +205,8 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     window.location.reload();
   };
 
@@ -174,7 +225,7 @@ export default function App() {
             <small>{t('app.title')}</small>
           </h1>
           <div className="hd-actions">
-            <button type="button" onClick={() => void handleExport()}>
+            <button type="button" onClick={() => setPendingExport(true)}>
               {t('backup.export')}
             </button>
             <button type="button" onClick={() => importInput.current?.click()}>
@@ -184,7 +235,7 @@ export default function App() {
               {t('gist.open')}
             </button>
             {authRequired === true && (
-              <button type="button" onClick={handleLogout}>
+              <button type="button" onClick={() => void handleLogout()}>
                 {t('auth.logout')}
               </button>
             )}
@@ -205,17 +256,28 @@ export default function App() {
         </div>
       </header>
       <div className="app">
-      {authRequired === false && (
-        <div className="warning-banner" role="alert">
-          {t('settings.noPasswordWarn')}
-        </div>
-      )}
-      {error && (
-        <div className="error-banner" role="alert">
-          {error}
-        </div>
-      )}
-      {view.mode === 'list' ? (
+        {authRequired === false && (
+          <div className="warning-banner" role="alert">
+            {t('settings.noPasswordWarn')}
+          </div>
+        )}
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>{error}</span>
+            <button type="button" className="link" onClick={() => void refresh()}>
+              {t('common.retry')}
+            </button>
+            <button
+              type="button"
+              className="link"
+              aria-label={t('common.clear')}
+              onClick={() => setError(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
+        {view.mode === 'list' ? (
           <ChannelList
             channels={channels}
             loading={channels === null}
@@ -224,38 +286,85 @@ export default function App() {
             onDelete={(ch) => setPendingDelete(ch)}
             onReorder={(ids) => void handleReorder(ids)}
           />
-      ) : channels === null || (view.id !== null && editingChannel === null) ? (
-        // hash 恢复编辑视图时等详情就绪再挂载编辑页，避免按「新建」初始化后不回填
-        <p className="loading-hint"><span className="spinner" aria-hidden="true" />{t('common.loading')}</p>
-      ) : (
-        <ChannelEdit
-          channel={editingChannel}
-          defaultRepeat={testDefaults?.repeat ?? 1}
-          defaultIntervalMs={testDefaults?.intervalMs ?? 1000}
-          onSaved={async (id) => {
-            await refresh();
-            setView({ mode: 'edit', id });
-          }}
-          onRefresh={refresh}
-          onBack={() => setView({ mode: 'list' })}
-          onError={(msg) => setError(msg)}
+        ) : detailError ? (
+          <main className="content">
+            <p className="error">{t('error.load')}</p>
+            <div className="actions">
+              <button type="button" className="primary" onClick={() => void refresh()}>
+                {t('common.retry')}
+              </button>
+              <button type="button" className="link" onClick={() => setView({ mode: 'list' })}>
+                {t('channel.back')}
+              </button>
+            </div>
+          </main>
+        ) : channels === null || (view.id !== null && editingChannel === null) ? (
+          <p className="loading-hint">
+            <span className="spinner" aria-hidden="true" />
+            {t('common.loading')}
+          </p>
+        ) : (
+          <Suspense
+            fallback={
+              <p className="loading-hint">
+                <span className="spinner" aria-hidden="true" />
+                {t('common.loading')}
+              </p>
+            }
+          >
+            <ChannelEdit
+              key={editingChannel?.id ?? 'new'}
+              channel={editingChannel}
+              defaultRepeat={testDefaults?.repeat ?? 1}
+              defaultIntervalMs={testDefaults?.intervalMs ?? 1000}
+              onSaved={async (id) => {
+                const target: View = { mode: 'edit', id };
+                setView(target);
+                await refresh(target);
+              }}
+              onRefresh={() => refresh()}
+              onBack={() => setView({ mode: 'list' })}
+              onError={(msg) => setError(msg)}
+            />
+          </Suspense>
+        )}
+        <ConfirmDialog
+          open={pendingDelete !== null}
+          title={t('channel.deleteConfirm', { name: pendingDelete?.name ?? '' })}
+          onConfirm={handleDelete}
+          onCancel={() => setPendingDelete(null)}
         />
-      )}
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title={t('channel.deleteConfirm', { name: pendingDelete?.name ?? '' })}
-        onConfirm={() => void handleDelete()}
-        onCancel={() => setPendingDelete(null)}
-      />
-      <ConfirmDialog
-        open={pendingImport !== null}
-        title={t('backup.importConfirm')}
-        onConfirm={() => void handleImport()}
-        onCancel={() => setPendingImport(null)}
-      />
-      <GistModal open={gistOpen} onClose={() => setGistOpen(false)} />
-      <LoginModal open={loginOpen} onSuccess={() => setLoginOpen(false)} />
-      {notice && <div className="toast" role="status">{notice}</div>}
+        <ConfirmDialog
+          open={pendingExport}
+          title={t('backup.exportConfirm')}
+          onConfirm={handleExport}
+          onCancel={() => setPendingExport(false)}
+        />
+        <ConfirmDialog
+          open={pendingImport !== null}
+          title={t('backup.importConfirm')}
+          onConfirm={handleImport}
+          onCancel={() => setPendingImport(null)}
+        />
+        {gistOpen && (
+          <Suspense fallback={null}>
+            <GistModal
+              open={gistOpen}
+              onClose={() => setGistOpen(false)}
+              onChanged={() => refresh()}
+            />
+          </Suspense>
+        )}
+        <LoginModal
+          open={loginOpen}
+          onSuccess={() => setLoginOpen(false)}
+          onCancel={() => setLoginOpen(false)}
+        />
+        {notice && (
+          <div className="toast" role="status">
+            {notice}
+          </div>
+        )}
       </div>
     </>
   );
